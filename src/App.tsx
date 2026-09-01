@@ -351,7 +351,7 @@ function Olustur({
         </button>
       </div>
       <div className="preview-area">
-        <Viewport modelPath={proje.generation?.glbPath} />
+        <Viewport modelPath={proje.generation?.texture?.glbPath ?? proje.generation?.glbPath} />
         <section className="card engine">
           <span className={`badge ${motor?.ready ? "good" : "warn"}`}>
             {motor?.ready ? "HUNYUAN3D HAZIR" : "MOTOR HAZIR DEĞİL"}
@@ -428,10 +428,13 @@ function Kutuphane({
         </span>
       </div>
       {secili && <Viewport modelPath={secili.modelPath} />}
-      <div className="card">
+      <div className="asset-grid">
         {varliklar.map((x) => (
-          <button key={x.id} onClick={() => setSecili(x)}>
-            {x.name} · {new Date(x.createdAt).toLocaleString("tr-TR")}
+          <button className={`asset-card ${secili?.id === x.id ? "active" : ""}`} key={x.id} onClick={() => setSecili(x)}>
+            <span className="asset-icon">◈</span>
+            <b>{x.name}</b>
+            <small>{new Date(x.createdAt).toLocaleString("tr-TR")}</small>
+            <small>GLB · {x.engine}</small>
           </button>
         ))}
       </div>

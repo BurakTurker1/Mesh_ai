@@ -9,7 +9,8 @@ export function Viewport({ modelPath }: { modelPath?: string }) {
     const applyWire = (root: THREE.Object3D) => root.traverse(x => { if ((x as THREE.Mesh).isMesh) ((x as THREE.Mesh).material as THREE.MeshStandardMaterial).wireframe = wire; });
     if (modelPath) {
       window.meshApi.readModel(modelPath).then(bytes => {
-        const binary = new Uint8Array(bytes).buffer as ArrayBuffer;
+        const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(Object.values(bytes as unknown as Record<string, number>));
+        const binary = view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer;
         new GLTFLoader().parse(binary, '', gltf => {
           scene.remove(placeholder); displayed = gltf.scene;
           const box = new THREE.Box3().setFromObject(displayed); const center = box.getCenter(new THREE.Vector3()); displayed.position.sub(center);

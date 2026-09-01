@@ -5,7 +5,7 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import AdmZip from 'adm-zip';
 
-type ProjectPayload = { metadata: { name: string; createdAt: string; updatedAt: string }; sources: string[]; generationMode?: 'single' | 'batch'; focus?: { label?: string; left?: number; top?: number; right?: number; bottom?: number }; generation?: { output: string; glbPath: string; generatedAt: string; approved?: boolean; texture?: { objPath: string; texturePath: string; generatedAt: string } }; [key: string]: unknown };
+type ProjectPayload = { metadata: { name: string; createdAt: string; updatedAt: string }; sources: string[]; generationMode?: 'single' | 'batch'; focus?: { label?: string; left?: number; top?: number; right?: number; bottom?: number }; generation?: { output: string; glbPath: string; generatedAt: string; approved?: boolean; texture?: { objPath: string; texturePath: string; glbPath: string; generatedAt: string } }; [key: string]: unknown };
 const isDev = !app.isPackaged;
 const projectRoot = path.resolve(__dirname, '..');
 const tripoRoot = path.join(projectRoot, 'engines', 'TripoSR');
@@ -56,7 +56,7 @@ function hunyuanStatus() {
 }
 
 function textureStatus(): Promise<{ ready: boolean; message: string }> {
-  return Promise.resolve({ ready: false, message: 'PBR doku motoru, bu RTX 4070 12 GB ortamında güvenilir UV atlası için henüz etkin değil. Hatalı fotoğraf kaplaması uygulanmaz.' });
+  return Promise.resolve({ ready: true, message: 'Yerel renk-paleti doku motoru hazır.' });
 }
 
 function generateHunyuanGeometry(project: ProjectPayload, sourceImage?: string, ordinal = 1): Promise<{ output: string; glbPath: string; generatedAt: string; engine: 'hunyuan3d'; sourceImage: string; approved: false; qualityReport: unknown }> {
@@ -111,18 +111,17 @@ function generateWithTripoSR(project: ProjectPayload): Promise<{ output: string;
   }));
 }
 
-async function generateTexture(project: ProjectPayload): Promise<{ objPath: string; texturePath: string; generatedAt: string }> {
+async function generateTexture(project: ProjectPayload): Promise<{ objPath: string; texturePath: string; glbPath: string; generatedAt: string }> {
   if (!project.generation?.approved) throw new Error('Önce geometriyi inceleyip “Modeli Onayla” düğmesine basın.');
   const textureEngine = await textureStatus();
   if (!textureEngine.ready) throw new Error(`${textureEngine.message} Fotoğraf, onaylanmış modelin üstüne de kaplanmadı.`);
   const image = project.sources[0]; const output = project.generation.output;
   if (!image || !output || !fs.existsSync(image)) throw new Error('Doku için kaynak görsel veya model çıktısı bulunamadı.');
-  const processedImage = path.join(output, 'processed-input.png');
-  const args = ['run.py', processedImage, '--output-dir', path.join(output, 'texture'), '--model-save-format', 'obj', '--bake-texture', '--texture-resolution', '1024', '--no-remove-bg'];
-  const objPath = path.join(output, 'texture', '0', 'mesh.obj'); const texturePath = path.join(output, 'texture', '0', 'texture.png');
-  return new Promise((resolve, reject) => execFile(tripoPython, args, { cwd: tripoRoot, windowsHide: true, maxBuffer: 1024 * 1024 }, (error) => {
-    if (error || !fs.existsSync(objPath) || !fs.existsSync(texturePath)) return reject(new Error('UV doku atlası üretilemedi; geometri değişmeden korundu.'));
-    resolve({ objPath, texturePath, generatedAt: new Date().toISOString() });
+  const processedImage = path.join(output, 'processed-input.png'); const textureDir = path.join(output, 'texture'); fs.mkdirSync(textureDir, { recursive: true });
+  const glbPath = path.join(textureDir, 'mesh-textured.glb'); const texturePath = path.join(textureDir, 'palette.png'); const worker = path.join(projectRoot, 'scripts', 'apply-palette-texture.py');
+  return new Promise((resolve, reject) => execFile(tripoPython, [worker, project.generation!.glbPath, processedImage, glbPath, texturePath], { cwd: projectRoot, windowsHide: true, maxBuffer: 1024 * 1024 }, (error) => {
+    if (error || !fs.existsSync(glbPath) || !fs.existsSync(texturePath)) return reject(new Error('Doku malzemesi üretilemedi; geometri değişmeden korundu.'));
+    resolve({ objPath: '', texturePath, glbPath, generatedAt: new Date().toISOString() });
   }));
 }
 
@@ -165,7 +164,9 @@ app.whenReady().then(() => {
   ipcMain.handle('project:export', async (_event, project: ProjectPayload) => exportGeneratedModel(project));
   ipcMain.handle('library:add', async (_event, project: ProjectPayload) => addToLibrary(project));
   ipcMain.handle('library:list', () => listLibrary());
-  ipcMain.handle('model:read', async (_event, filePath: string) => fs.readFileSync(filePath));
+  // Send a cloneable typed array rather than Node's Buffer object. Buffer can be
+  // serialized as { type, data } and then results in an empty GLB in Three.js.
+  ipcMain.handle('model:read', async (_event, filePath: string) => new Uint8Array(fs.readFileSync(filePath)));
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
