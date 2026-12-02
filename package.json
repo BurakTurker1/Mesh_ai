@@ -13,19 +13,18 @@
   },
   "dependencies": {
     "@types/three": "^0.180.0",
-    "adm-zip": "^0.5.16",
+    "adm-zip": "^0.6.1",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "three": "^0.180.0"
   },
   "devDependencies": {
-    "@types/adm-zip": "^0.5.7",
     "@types/node": "^24.3.0",
     "@types/react": "^19.1.10",
     "@types/react-dom": "^19.1.7",
     "@vitejs/plugin-react": "^5.0.2",
     "concurrently": "^9.2.1",
-    "electron": "^37.2.6",
+    "electron": "45.6.0",
     "tsup": "^8.5.0",
     "typescript": "^5.9.2",
     "vite": "^7.1.3",

@@ -1,27 +1,25 @@
-import { useEffect, useState } from "react";
-import { EngineStatus, LibraryAsset, Project, TextureStatus } from "./types";
+import { useEffect, useRef, useState } from "react";
+import { EngineStatus, LibraryAsset, OpenedProject, Project, RecentProject, TextureStatus } from "./types";
+import type { JobSummary } from "./job-types";
 import { Viewport } from "./Viewport";
+import { createProjectDocument, hasUnsavedChanges, projectSnapshot } from "./project-core";
 
-const yeni = (): Project => ({
-  metadata: {
-    name: "Adsız Model",
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-  sources: [],
-  generationMode: "single",
-  quality: "High",
-  polygonTarget: 250000,
-  textureMode: "PBR / Realistic Texture",
-  scale: { value: 82, unit: "cm", confidence: 61 },
-  edits: ["v1 İlk proje"],
-  engine: { id: "hunyuan3d", status: "unavailable" },
-  training: { consent: false, eligible: false, purpose: "Belirlenmedi" },
-  focus: { label: "Tüm fotoğraf", left: 0, top: 0, right: 100, bottom: 100 },
-});
+const yeni = (): Project => createProjectDocument("Adsız Model", crypto.randomUUID(), "0.3.0");
+type ProjectAction = { type: "new"; name: string } | { type: "open" } | { type: "recent"; id: string } | { type: "close" } | { type: "quit" };
 
 export function App() {
-  const [proje, setProje] = useState<Project>(yeni);
+  const [initial] = useState(() => { const project = yeni(); return { project, snapshot: projectSnapshot(project) }; });
+  const [proje, setProje] = useState<Project>(initial.project);
+  const [hasProject, setHasProject] = useState(true);
+  const [savedSnapshot, setSavedSnapshot] = useState(initial.snapshot);
+  const [projectPath, setProjectPath] = useState<string | null>(null);
+  const [recents, setRecents] = useState<RecentProject[]>([]);
+  const [showNewProject, setShowNewProject] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("Yeni Proje");
+  const [pendingAction, setPendingAction] = useState<ProjectAction | null>(null);
+  const [showUnsaved, setShowUnsaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const dirty = hasProject && hasUnsavedChanges(proje, savedSnapshot);
   const [motor, setMotor] = useState<EngineStatus | null>(null);
   const [dokuMotoru, setDokuMotoru] = useState<TextureStatus | null>(null);
   const [sayfa, setSayfa] = useState<"Oluştur" | "Kütüphane" | "İşler">(
@@ -29,11 +27,106 @@ export function App() {
   );
   const [not, setNot] = useState("Yerel-öncelikli mod aktif.");
   const [kutuphane, setKutuphane] = useState<LibraryAsset[]>([]);
+  const [jobs, setJobs] = useState<JobSummary[]>([]);
+  const appliedJobs = useRef(new Set<string>());
+  const requestedJobResults = useRef(new Set<string>());
+  const activeProjectId = useRef(proje.projectId);
+  activeProjectId.current = proje.projectId;
+  const activeProjectPath = useRef(projectPath);
+  activeProjectPath.current = projectPath;
+  const refreshRecents = async () => { try { setRecents(await window.meshApi.recentProjects()); } catch { setNot("Son projeler listesi okunamadı."); } };
   useEffect(() => {
     window.meshApi.engineStatus().then(setMotor);
     window.meshApi.textureStatus().then(setDokuMotoru);
     window.meshApi.libraryList().then(setKutuphane);
+    void refreshRecents();
   }, []);
+  useEffect(() => {
+    const applyJobs = (next: JobSummary[]) => {
+      setJobs(next);
+      for (const job of next) {
+        if (job.status !== "completed" || !job.hasResult || job.projectId !== proje.projectId || appliedJobs.current.has(job.id) || requestedJobResults.current.has(job.id)) continue;
+        requestedJobResults.current.add(job.id);
+        const requestedPath = projectPath;
+        void window.meshApi.jobResult(job.id).then((value) => {
+          if (activeProjectId.current !== job.projectId || activeProjectPath.current !== requestedPath) { requestedJobResults.current.delete(job.id); return; }
+          const result = value as { results?: Array<NonNullable<Project["generation"]> & { qualityReport?: Project["qualityReport"] }>; texture?: NonNullable<Project["generation"]>["texture"] };
+          if (job.type === "geometry-generation" && result?.results?.[0]) {
+            const first = result.results[0];
+            setProje((current) => current.projectId === job.projectId ? { ...current, generation: first, batchGenerations: result.results as NonNullable<Project["batchGenerations"]>, qualityReport: first.qualityReport, edits: [...current.edits, `v${current.edits.length + 1} Hunyuan3D görev sonucu`] } : current);
+            setNot("Geometri görevi tamamlandı. İlk modeli inceleyip onaylayın.");
+            appliedJobs.current.add(job.id);
+          } else if (job.type === "texture-generation" && result?.texture) {
+            setProje((current) => current.projectId === job.projectId && current.generation ? { ...current, generation: { ...current.generation, texture: result.texture }, edits: [...current.edits, `v${current.edits.length + 1} Doku görevi sonucu`] } : current);
+            setNot("Doku görevi tamamlandı.");
+            appliedJobs.current.add(job.id);
+          }
+        }).catch(() => { requestedJobResults.current.delete(job.id); setNot("Tamamlanan görev sonucu yüklenemedi."); });
+      }
+    };
+    const unsubscribe = window.meshApi.onJobsUpdated(applyJobs);
+    void window.meshApi.jobs().then(applyJobs).catch(() => setNot("Görev geçmişi okunamadı."));
+    return unsubscribe;
+  }, [proje.projectId, projectPath]);
+  useEffect(() => window.meshApi.onRequestClose(() => {
+    if (dirty) { setPendingAction({ type: "quit" }); setShowUnsaved(true); }
+    else void window.meshApi.approveWindowClose();
+  }), [dirty]);
+
+  const acceptProject = (opened: OpenedProject) => {
+    setProje(opened.project);
+    setHasProject(true);
+    setSavedSnapshot(projectSnapshot(opened.project));
+    setProjectPath(opened.path);
+    setNot(`Proje açıldı: ${opened.project.metadata.name}`);
+    void refreshRecents();
+  };
+  const save = async (saveAs = false): Promise<boolean> => {
+    setBusy(true);
+    try {
+      const result = saveAs ? await window.meshApi.saveProjectAs(proje) : await window.meshApi.saveProject(proje);
+      if (!result) return false;
+      acceptProject(result);
+      setSavedSnapshot(projectSnapshot(result.project));
+      setNot(`Kaydedildi: ${result.path}`);
+      return true;
+    } catch (error) {
+      setNot(error instanceof Error ? error.message : "Proje kaydedilemedi.");
+      return false;
+    } finally { setBusy(false); }
+  };
+  const executeAction = async (action: ProjectAction): Promise<void> => {
+    setBusy(true);
+    try {
+      if (action.type === "new") {
+        const project = await window.meshApi.createProject(action.name);
+        setProje(project); setSavedSnapshot(projectSnapshot(project)); setProjectPath(null); setHasProject(true); setNot("Yeni proje oluşturuldu.");
+      } else if (action.type === "open") {
+        const opened = await window.meshApi.openProject(); if (opened) acceptProject(opened);
+      } else if (action.type === "recent") {
+        acceptProject(await window.meshApi.openRecentProject(action.id));
+      } else if (action.type === "close") {
+        await window.meshApi.closeProject();
+        const project = yeni(); setProje(project); setSavedSnapshot(projectSnapshot(project)); setProjectPath(null); setHasProject(false); setNot("Proje kapatıldı.");
+      } else {
+        await window.meshApi.approveWindowClose();
+      }
+    } catch (error) {
+      setNot(error instanceof Error ? error.message : "Proje işlemi tamamlanamadı.");
+      void refreshRecents();
+    } finally { setBusy(false); }
+  };
+  const requestAction = async (action: ProjectAction) => {
+    if (dirty) { setPendingAction(action); setShowUnsaved(true); return; }
+    await executeAction(action);
+  };
+  const resolveUnsaved = async (choice: "save" | "discard" | "cancel") => {
+    const action = pendingAction;
+    if (choice === "cancel") { setPendingAction(null); setShowUnsaved(false); return; }
+    if (choice === "save" && !await save()) return;
+    setPendingAction(null); setShowUnsaved(false);
+    if (action) await executeAction(action);
+  };
   const g = (v: Partial<Project>) =>
     setProje((x) => ({
       ...x,
@@ -59,23 +152,10 @@ export function App() {
     setMotor(durum);
     if (!durum.ready) return setNot(durum.message);
     const adet = proje.generationMode === "batch" ? proje.sources.length : 1;
-    setNot(`Hunyuan3D ${adet} geometri üretiyor...`);
     try {
-      const sonuc = await window.meshApi.generateGeometry(proje);
-      const ilk = sonuc.results[0];
-      if (!ilk) return setNot("Üretilecek sonuç bulunamadı.");
-      g({
-        generation: ilk,
-        batchGenerations: sonuc.results,
-        qualityReport: ilk.qualityReport,
-        edits: [
-          ...proje.edits,
-          `v${proje.edits.length + 1} ${sonuc.results.length} Hunyuan3D dokusuz geometri`,
-        ],
-      });
-      setNot(
-        `${sonuc.results.length} dokusuz GLB model hazır. İlk modeli inceleyip onaylayın.`,
-      );
+      const job = await window.meshApi.createJob("geometry-generation", proje);
+      setNot(`Görev kuyruğa eklendi: ${job.name}`);
+      setSayfa("İşler");
     } catch (e) {
       setNot(e instanceof Error ? e.message : "Üretim hatası");
     }
@@ -92,14 +172,10 @@ export function App() {
     if (!proje.generation?.approved) return setNot("Önce modeli onaylayın.");
     if (!dokuMotoru?.ready)
       return setNot(dokuMotoru?.message ?? "Doku motoru hazırlanıyor.");
-    setNot("UV doku atlası hazırlanıyor...");
     try {
-      const texture = await window.meshApi.generateTexture(proje);
-      g({
-        generation: { ...proje.generation, texture },
-        edits: [...proje.edits, `v${proje.edits.length + 1} UV doku atlası`],
-      });
-      setNot("UV doku atlası üretildi; OBJ ve PNG çıktı klasöründe hazır.");
+      const job = await window.meshApi.createJob("texture-generation", proje);
+      setNot(`Görev kuyruğa eklendi: ${job.name}`);
+      setSayfa("İşler");
     } catch (e) {
       setNot(e instanceof Error ? e.message : "Doku üretim hatası");
     }
@@ -149,9 +225,26 @@ export function App() {
             <span className="eyebrow">MVP 9</span>
             <h1>{sayfa}</h1>
           </div>
+          <div className="project-actions">
+            <button disabled={busy} onClick={() => { setNewProjectName("Yeni Proje"); setShowNewProject(true); }}>Yeni</button>
+            <button disabled={busy} onClick={() => void requestAction({ type: "open" })}>Aç</button>
+            <button className="primary" disabled={busy || !hasProject} onClick={() => void save()}>Kaydet</button>
+            <button disabled={busy || !hasProject} onClick={() => void save(true)}>Farklı Kaydet</button>
+            <button disabled={busy || !hasProject} onClick={() => void requestAction({ type: "close" })}>Projeyi Kapat</button>
+          </div>
         </header>
         <div className="notice">{not}</div>
-        {sayfa === "Oluştur" ? (
+        <section className="project-manager">
+          <div className="project-summary">
+            <label>PROJE ADI<input disabled={!hasProject} maxLength={160} value={proje.metadata.name} onChange={(event) => g({ metadata: { ...proje.metadata, name: event.target.value } })} /></label>
+            <div className="project-state"><span className={`save-state ${dirty ? "dirty" : "saved"}`}>{!hasProject ? "● Açık proje yok" : dirty ? "● Kaydedilmemiş değişiklikler" : projectPath ? "● Kaydedildi" : "● Yeni · henüz kaydedilmedi"}</span><small>{projectPath ?? "Proje konumu henüz belirlenmedi"}</small></div>
+          </div>
+          <details className="recent-projects">
+            <summary>Son projeler <span>{recents.length}</span></summary>
+            {recents.length ? recents.map((recent) => <div className="recent-project" key={recent.id}><button disabled={busy || recent.status !== "ready"} onClick={() => void requestAction({ type: "recent", id: recent.id })}><b>{recent.name}</b><small>{recent.path}</small></button><span className={recent.status === "ready" ? "ready" : "broken"}>{recent.status === "ready" ? "Hazır" : recent.status === "missing" ? "Eksik" : "Bozuk"}</span></div>) : <p className="muted">Henüz açılan proje yok.</p>}
+          </details>
+        </section>
+        {sayfa === "İşler" ? <JobsPanel jobs={jobs} project={proje} onRefresh={async () => setJobs(await window.meshApi.jobs())} onCancel={async (id) => setJobs(await window.meshApi.cancelJob(id))} onRetry={async (id) => { const retried = await window.meshApi.retryJob(id, proje); setJobs((items) => items.map((item) => item.id === id ? retried : item)); }} onResume={async () => setJobs(await window.meshApi.resumeJobs())} onError={(message) => setNot(message)} /> : !hasProject ? <section className="project-empty"><span className="eyebrow">PROJE YÖNETİMİ</span><h2>Açık proje yok</h2><p>Yeni bir proje oluşturun veya var olan bir `.my3d` dosyasını açın.</p><div><button className="primary" onClick={() => { setNewProjectName("Yeni Proje"); setShowNewProject(true); }}>Yeni Proje</button><button onClick={() => void requestAction({ type: "open" })}>Proje Aç</button></div></section> : sayfa === "Oluştur" ? (
           <Olustur
             proje={proje}
             motor={motor}
@@ -163,26 +256,37 @@ export function App() {
             modeliOnayla={modeliOnayla}
             dokuUret={dokuUret}
           />
-        ) : sayfa === "Kütüphane" ? (
+        ) : (
           <Kutuphane
             proje={proje}
             varliklar={kutuphane}
             disaAktar={disaAktar}
             kutuphaneyeEkle={kutuphaneyeEkle}
           />
-        ) : (
-          <section className="card">
-            <h2>Kalite kontrolü</h2>
-            <p>
-              {proje.qualityReport
-                ? `Geometri: ${proje.qualityReport.geometry}/100 · ${proje.qualityReport.faces.toLocaleString("tr-TR")} yüz · ${proje.qualityReport.watertight ? "Kapalı mesh" : "Açık mesh"}`
-                : "Henüz QC raporu yok."}
-            </p>
-          </section>
         )}
       </div>
+      {showNewProject && <div className="modal-backdrop"><section className="project-modal" role="dialog" aria-modal="true" aria-labelledby="new-project-title"><span className="eyebrow">PROJE YÖNETİMİ</span><h2 id="new-project-title">Yeni proje oluştur</h2><p>Proje adı ve ayarları kaydedilebilir; sahne düzenleme bu sürümde desteklenmiyor.</p><label>Proje adı<input autoFocus maxLength={160} value={newProjectName} onChange={(event) => setNewProjectName(event.target.value)} /></label><div className="modal-actions"><button onClick={() => setShowNewProject(false)}>İptal</button><button className="primary" disabled={!newProjectName.trim() || busy} onClick={() => { setShowNewProject(false); void requestAction({ type: "new", name: newProjectName }); }}>Oluştur</button></div></section></div>}
+      {showUnsaved && <div className="modal-backdrop"><section className="project-modal" role="dialog" aria-modal="true" aria-labelledby="unsaved-title"><span className="eyebrow">KAYIT GEREKİYOR</span><h2 id="unsaved-title">Kaydedilmemiş değişiklikler var</h2><p>Devam etmeden önce bu projeyi kaydetmek ister misiniz?</p><div className="modal-actions"><button onClick={() => void resolveUnsaved("cancel")}>Vazgeç</button><button onClick={() => void resolveUnsaved("discard")}>Kaydetmeden devam et</button><button className="primary" onClick={() => void resolveUnsaved("save")}>Kaydet</button></div></section></div>}
     </main>
   );
+}
+
+function JobsPanel({ jobs, project, onRefresh, onCancel, onRetry, onResume, onError }: { jobs: JobSummary[]; project: Project; onRefresh(): Promise<void>; onCancel(id: string): Promise<void>; onRetry(id: string): Promise<void>; onResume(): Promise<void>; onError(message: string): void }) {
+  const labels: Record<JobSummary["status"], string> = { queued: "Kuyrukta", running: "Çalışıyor", completed: "Tamamlandı", failed: "Başarısız", cancelled: "İptal edildi" };
+  const run = async (action: () => Promise<void>) => { try { await action(); } catch (error) { onError(error instanceof Error ? error.message : "Görev işlemi tamamlanamadı."); } };
+  return <section className="jobs-panel">
+    <div className="jobs-heading"><div><h2>Görev yöneticisi</h2><p>Görev geçmişi bu cihazda saklanır. Aynı anda bir Python worker çalıştırılır.</p></div><div><button onClick={() => void run(onResume)}>Bekleyen kuyruğu başlat</button><button onClick={() => void run(onRefresh)}>Yenile</button></div></div>
+    {!jobs.length ? <div className="card"><h3>Henüz görev yok</h3><p>Geometri üretimi veya onaylanmış model için doku oluşturma görevleri burada görünür.</p></div> : <div className="job-list">{jobs.map((job) => {
+      const active = job.status === "queued" || job.status === "running";
+      const retryable = (job.status === "failed" || job.status === "cancelled") && job.projectId === project.projectId;
+      return <article className={`job-card job-${job.status}`} key={job.id}>
+        <div className="job-title"><div><span className={`job-status status-${job.status}`}>{labels[job.status]}</span><h3>{job.name}</h3></div>{active && <button onClick={() => void run(() => onCancel(job.id))}>İptal et</button>}{retryable && <button onClick={() => void run(() => onRetry(job.id))}>Yeniden dene</button>}</div>
+        <div className="job-progress"><span style={{ width: `${job.progress}%` }} /></div><div className="job-meta"><span>İlerleme {job.progress}% · {job.progressMessage ?? labels[job.status]}</span><span>Oluşturuldu {new Date(job.createdAt).toLocaleString("tr-TR")}</span>{job.startedAt && <span>Başladı {new Date(job.startedAt).toLocaleString("tr-TR")}</span>}{job.completedAt && <span>Bitti {new Date(job.completedAt).toLocaleString("tr-TR")}</span>}</div>
+        {job.workerId && <small>Worker: {job.workerId}</small>}{job.error && <p className="job-error">{job.error.message}</p>}<details className="job-details"><summary>Görev ayrıntıları</summary><code>{job.id}</code><span>Proje: {job.projectId}</span>{job.error && <span>Hata kodu: {job.error.code}</span>}</details>
+      </article>;
+    })}</div>}
+    {jobs.some((job) => job.status === "queued") && <p className="muted">Uygulama yeniden başlatıldığında kaynak görselleri tekrar yetkilendirmeniz gerekebilir. Kuyruğu başlatmadan önce ilgili projeyi açıp görselleri yeniden seçin.</p>}
+  </section>;
 }
 
 function Olustur({

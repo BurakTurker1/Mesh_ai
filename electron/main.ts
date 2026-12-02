@@ -1,11 +1,26 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session, type IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { execFile } from 'node:child_process';
-import AdmZip from 'adm-zip';
+import { randomUUID } from 'node:crypto';
+import { execFile, type ChildProcess, type ExecFileException } from 'node:child_process';
+import type { Project } from '../src/types';
+import { toJobSummary, type JobRecord, type WorkerMessage } from '../src/job-types';
+import { assertContainedFile, assertImageSignature, assertRegularFile, assertSafeDestination, assertWorkerScript, IMAGE_EXTENSIONS, isAllowedRendererUrl, isRecord, isTrustedIpcSender, isWithin, readFileOnce, SourceAuthorization, validateGlbBytes, validateGlbHeader, validateImageBytes, validateProcessArguments, validateProject } from './security';
+import { createNewProject, listRecentProjects, openProjectFile, openRecentProject, rememberProject, saveProjectFile } from './project-management';
+import { JobManager } from './job-manager';
+import { JobExecutor, type JobContext } from './job-executor';
+import { FileJobRepository } from './job-repository';
+import { WorkerManager } from './worker-manager';
+import { validateJobId, validateJobRequest } from './job-validation';
+import { validateJobResult } from './job-result-validation';
+import { acquireSingleInstance } from './single-instance';
+import { createJobResultIpcHandler, createScopedJobCreateIpcHandler, createScopedJobRetryIpcHandler, createSessionProjectPayloadHandler } from './project-session';
+import { ProjectOwnershipRepository } from './project-ownership';
+import { registerSecureIpcHandler } from './secure-ipc';
 
-type ProjectPayload = { metadata: { name: string; createdAt: string; updatedAt: string }; sources: string[]; generationMode?: 'single' | 'batch'; focus?: { label?: string; left?: number; top?: number; right?: number; bottom?: number }; generation?: { output: string; glbPath: string; generatedAt: string; approved?: boolean; texture?: { objPath: string; texturePath: string; glbPath: string; generatedAt: string } }; [key: string]: unknown };
+
+type ProjectPayload = Project;
 const isDev = !app.isPackaged;
 const projectRoot = path.resolve(__dirname, '..');
 const tripoRoot = path.join(projectRoot, 'engines', 'TripoSR');
@@ -15,15 +30,128 @@ const hunyuanRoot = path.join(projectRoot, 'engines', 'Hunyuan3D-2');
 const hunyuanPython = path.join(projectRoot, 'runtime', 'triposr', 'Scripts', 'python.exe');
 const hunyuanWorker = path.join(projectRoot, 'scripts', 'hunyuan-shape.py');
 const libraryRoot = path.join(projectRoot, 'library');
+const generatedRoot = path.join(projectRoot, 'generated');
+const approvedSources = new SourceAuthorization();
+let activeProjectPath: string | null = null;
+let activeProjectId: string | null = null;
+let activeProjectScopeId: string | null = null;
+let allowWindowClose = false;
+let mainWindow: BrowserWindow | null = null;
+let jobManager: JobManager | null = null;
+const workerManager = new WorkerManager();
+const glbExtensions = new Set(['.glb']);
+const exportExtensions = new Set(['.glb', '.obj']);
 type LibraryAsset = { id: string; name: string; modelPath: string; createdAt: string; sourceImage?: string; engine: string };
 
+const singleInstance = acquireSingleInstance(app, () => mainWindow);
+const hasSingleInstanceLock = singleInstance.locked;
+
 function createWindow() {
-  const window = new BrowserWindow({ width: 1440, height: 920, minWidth: 1100, minHeight: 700, backgroundColor: '#10131a', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
-  if (isDev) window.loadURL('http://localhost:5173'); else window.loadFile(path.join(__dirname, '../dist/index.html'));
+  const window = new BrowserWindow({ width: 1440, height: 920, minWidth: 1100, minHeight: 700, backgroundColor: '#10131a', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, allowRunningInsecureContent: false } });
+  mainWindow = window;
+  window.on('closed', () => { if (mainWindow === window) { mainWindow = null; activeProjectPath = null; activeProjectId = null; activeProjectScopeId = null; } });
+  window.on('close', (event) => { if (allowWindowClose) { allowWindowClose = false; return; } event.preventDefault(); window.webContents.send('app:request-close'); });
+  const isAllowedUrl = (candidate: string) => isAllowedRendererUrl(candidate, isDev, path.join(__dirname, '../dist/index.html'));
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event, url) => { if (!isAllowedUrl(url)) event.preventDefault(); });
+  window.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  if (isDev) void window.loadURL('http://localhost:5173'); else void window.loadFile(path.join(__dirname, '../dist/index.html'));
+  singleInstance.windowCreated();
+}
+
+function assertTrustedSender(event: IpcMainInvokeEvent): void {
+  const frame = event.senderFrame;
+  if (!frame || !isTrustedIpcSender(frame.url, frame === event.sender.mainFrame, isDev, path.join(__dirname, '../dist/index.html'))) throw new Error('Yetkisiz uygulama isteği.');
+}
+
+const csp = isDev
+  ? "default-src 'self' file: data: blob:; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; connect-src 'self' http://localhost:5173 ws://localhost:5173; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+  : "default-src 'self' file: data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+function installCsp(): void { session.defaultSession.webRequest.onHeadersReceived((details, callback) => { const headers = Object.fromEntries(Object.entries(details.responseHeaders ?? {}).filter(([name]) => name.toLowerCase() !== 'content-security-policy')); callback({ responseHeaders: { ...headers, 'Content-Security-Policy': [csp] } }); }); }
+
+function handle(channel: string, callback: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown): void {
+  registerSecureIpcHandler(ipcMain, channel, callback, assertTrustedSender);
+}
+function noArgs(args: unknown[]): void { if (args.length !== 0) throw new Error('Bu işlem ek veri kabul etmiyor.'); }
+
+function requireProject(value: unknown): ProjectPayload { validateProject(value); return value as ProjectPayload; }
+function requireSource(filePath: string): string {
+  let realPath: string;
+  try { realPath = assertRegularFile(filePath, IMAGE_EXTENSIONS, 'Kaynak'); }
+  catch (error) {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as NodeJS.ErrnoException).code) : '';
+    if (code === 'ENOENT' || code === 'ENOTDIR') throw new Error('Kaynak görsel bulunamadı. Yeniden seçin.');
+    if (code === 'EACCES' || code === 'EPERM') throw new Error('Kaynak görsele erişilemiyor. Erişimi kontrol edin veya yeniden seçin.');
+    throw error;
+  }
+  if (!approvedSources.isAuthorized(realPath)) throw new Error('Bu proje kaynağı henüz yetkilendirilmedi. Görseli dosya seçicisiyle yeniden seçin.');
+  if (fs.statSync(realPath).size > 100 * 1024 * 1024) throw new Error('Kaynak görsel 100 MB sınırını aşıyor.');
+  assertImageSignature(realPath);
+  return realPath;
+}
+function requireProjectSources(project: ProjectPayload): ProjectPayload {
+  project.sources = project.sources.map(requireSource);
+  return project;
+}
+function requireGeneratedGlb(filePath: string): string {
+  const root = ensureControlledDirectory(generatedRoot);
+  const realPath = assertContainedFile(root, filePath, glbExtensions, 'Model');
+  validateGlbHeader(realPath);
+  return realPath;
+}
+function requireGeneratedOutput(directory: string, glbPath: string): { output: string; glbPath: string } {
+  const root = ensureControlledDirectory(generatedRoot);
+  const output = fs.realpathSync(directory);
+  const stat = fs.statSync(output);
+  if (!stat.isDirectory() || !isWithin(root, output)) throw new Error('Üretim klasörü izin verilen alanın dışında.');
+  const glb = requireGeneratedGlb(glbPath);
+  if (!isWithin(output, glb)) throw new Error('Model üretim klasörüyle eşleşmiyor.');
+  return { output, glbPath: glb };
+}
+function validatedJobResult(job: JobRecord, value: unknown): unknown {
+  const validated = validateJobResult(job.type, job.input.project, value);
+  if (job.type === 'geometry-generation' && isRecord(validated) && Array.isArray(validated.results)) {
+    for (const generation of validated.results) {
+      if (!isRecord(generation)) throw new Error('Geometri görev sonucu geçersiz.');
+      requireGeneratedOutput(generation.output as string, generation.glbPath as string);
+    }
+  } else if (job.type === 'texture-generation' && isRecord(validated) && isRecord(validated.texture)) {
+    requireGeneratedGlb(validated.texture.glbPath as string);
+    assertContainedFile(ensureControlledDirectory(generatedRoot), validated.texture.texturePath as string, new Set(['.png']), 'Görev dokusu');
+  }
+  return validated;
+}
+function publishScopedJobs(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('jobs:updated', (jobManager?.list(activeProjectScopeId ?? '') ?? []).map(toJobSummary));
+}
+function ensureControlledDirectory(directory: string): string {
+  fs.mkdirSync(directory, { recursive: true });
+  if (fs.lstatSync(directory).isSymbolicLink()) throw new Error('Klasör bağlantısı üzerinden dosya erişimi engellendi.');
+  const real = fs.realpathSync(directory);
+  if (!isWithin(fs.realpathSync(projectRoot), real)) throw new Error('Depolama klasörü uygulama dışına yönlendirildi.');
+  return real;
+}
+function assertLibraryIndexSafe(): string {
+  const root = ensureControlledDirectory(libraryRoot);
+  const indexPath = path.join(root, 'index.json');
+  try { if (fs.lstatSync(indexPath).isSymbolicLink()) throw new Error('Kütüphane dizin bağlantısı engellendi.'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  return indexPath;
 }
 
 function powershell(command: string): Promise<string> {
-  return new Promise((resolve) => execFile('powershell.exe', ['-NoProfile', '-Command', command], { windowsHide: true }, (error, stdout) => resolve(error ? '' : stdout)));
+  const args = ['-NoProfile', '-Command', command]; validateProcessArguments(args);
+  return new Promise((resolve) => execFileValidated('powershell.exe', args, { windowsHide: true, timeout: 15_000 }, (error, stdout) => resolve(error ? '' : stdout)));
+}
+
+function execFileValidated(executable: string, args: string[], options: { cwd?: string; windowsHide?: boolean; timeout?: number; maxBuffer?: number; signal?: AbortSignal }, callback: (error: ExecFileException | null, stdout: string, stderr: string) => void): ChildProcess {
+  validateProcessArguments(args);
+  return execFile(executable, args, { encoding: 'utf8', ...options }, callback);
+}
+
+function pythonExecutable(candidate: string): string {
+  const real = fs.realpathSync(candidate);
+  if (!isWithin(fs.realpathSync(projectRoot), real) || !fs.statSync(real).isFile() || path.extname(real).toLowerCase() !== '.exe') throw new Error('Python çalışma zamanı uygulama klasörü içinde bulunamadı.');
+  return real;
 }
 
 async function inspectHardware() {
@@ -36,11 +164,14 @@ async function inspectHardware() {
   return { gpu: Array.isArray(gpuInfo) ? gpuInfo : [gpuInfo], cpu: cpuInfo, ram: { total, free }, platform: process.platform, recommendation: total >= 16 * 1024 ** 3 ? 'GREEN' : total >= 8 * 1024 ** 3 ? 'YELLOW' : 'RED' };
 }
 
-function saveContainer(filePath: string, project: ProjectPayload) {
-  const zip = new AdmZip();
-  zip.addFile('project.json', Buffer.from(JSON.stringify({ formatVersion: 1, ...project }, null, 2)));
-  zip.addFile('metadata/README.txt', Buffer.from('Mesh AI project container. Source image locations are referenced and are not copied automatically.'));
-  zip.addFile('models/.keep', Buffer.alloc(0)); zip.addFile('textures/.keep', Buffer.alloc(0)); zip.addFile('history/.keep', Buffer.alloc(0)); zip.addFile('checkpoints/.keep', Buffer.alloc(0)); zip.writeZip(filePath);
+function createTemporarySibling(destination: string, extension: string): string {
+  const temporary = path.join(path.dirname(destination), `.mesh-ai-${randomUUID()}${extension}`);
+  const fd = fs.openSync(temporary, 'wx', 0o600); fs.closeSync(fd);
+  return temporary;
+}
+function commitTemporarySibling(temporary: string, destination: string, extensions: Set<string>, label: string): void {
+  assertSafeDestination(destination, extensions, label);
+  fs.renameSync(temporary, destination);
 }
 
 function tripoStatus() {
@@ -59,115 +190,288 @@ function textureStatus(): Promise<{ ready: boolean; message: string }> {
   return Promise.resolve({ ready: true, message: 'Yerel renk-paleti doku motoru hazır.' });
 }
 
-function generateHunyuanGeometry(project: ProjectPayload, sourceImage?: string, ordinal = 1): Promise<{ output: string; glbPath: string; generatedAt: string; engine: 'hunyuan3d'; sourceImage: string; approved: false; qualityReport: unknown }> {
+async function generateHunyuanGeometry(project: ProjectPayload, sourceImage: string | undefined, ordinal: number, total: number, context: JobContext): Promise<{ output: string; glbPath: string; generatedAt: string; engine: 'hunyuan3d'; sourceImage: string; approved: false; qualityReport: unknown }> {
+  requireProject(project);
   const status = hunyuanStatus();
-  if (!status.ready) return Promise.reject(new Error(status.message));
-  const image = sourceImage ?? project.sources[0];
-  if (!image || !fs.existsSync(image)) return Promise.reject(new Error('Geçerli bir kaynak görsel bulunamadı.'));
-  const output = path.join(projectRoot, 'generated', `${Date.now()}-${project.metadata.name.replace(/[^a-z0-9_-]+/gi, '-')}-${ordinal}`);
-  fs.mkdirSync(output, { recursive: true });
+  if (!status.ready) throw new Error(status.message);
+  const image = requireSource(sourceImage ?? project.sources[0] ?? '');
+  if (!Number.isInteger(ordinal) || ordinal < 1 || ordinal > 500) throw new Error('Üretim sırası geçersiz.');
+  const output = fs.mkdtempSync(path.join(ensureControlledDirectory(generatedRoot), 'generation-'));
   const focus = project.focus ?? {}; const left = Math.max(0, Math.min(99, Number(focus.left ?? 0))); const top = Math.max(0, Math.min(99, Number(focus.top ?? 0))); const right = Math.max(left + 1, Math.min(100, Number(focus.right ?? 100))); const bottom = Math.max(top + 1, Math.min(100, Number(focus.bottom ?? 100)));
   const processedImage = path.join(output, 'processed-input.png'); const glbPath = path.join(output, 'geometry', 'mesh.glb');
   const cropScript = "from PIL import Image; import sys; im=Image.open(sys.argv[1]).convert('RGBA'); w,h=im.size; l,t,r,b=map(float,sys.argv[3:]); im.crop((round(w*l/100),round(h*t/100),round(w*r/100),round(h*b/100))).save(sys.argv[2])";
   fs.writeFileSync(path.join(output, 'generation-manifest.json'), JSON.stringify({ schemaVersion: 3, engine: { id: 'hunyuan3d', model: 'tencent/Hunyuan3D-2mini Turbo', stage: 'geometry-only' }, projectName: project.metadata.name, sourceImages: project.sources, selectedObject: focus.label ?? 'Tüm fotoğraf', cropPercent: { left, top, right, bottom }, processedImage, generatedAt: new Date().toISOString(), texture: 'deliberately-not-generated-before-user-approval' }, null, 2));
-  return new Promise((resolve, reject) => execFile(hunyuanPython, ['-c', cropScript, image, processedImage, String(left), String(top), String(right), String(bottom)], { windowsHide: true }, (cropError) => {
-    if (cropError) return reject(new Error('Seçilen nesne alanı hazırlanamadı.'));
-    execFile(hunyuanPython, [hunyuanWorker, processedImage, glbPath], { cwd: projectRoot, windowsHide: true, maxBuffer: 1024 * 1024 }, (error) => {
-      if (error || !fs.existsSync(glbPath)) return reject(new Error('Hunyuan3D tam geometri üretimi başarısız oldu. Kurulum ve GPU günlüklerini kontrol edin.'));
-      const qcScript = "import sys,json,trimesh; m=trimesh.load(sys.argv[1],force='mesh'); v=len(m.vertices); f=len(m.faces); w=[]; w += ([] if m.is_watertight else ['Mesh kapalı değil']); print(json.dumps({'geometry':max(0,min(100,70+(20 if m.is_watertight else 0)+(10 if f>1000 else 0))),'texture':0,'similarity':0,'watertight':bool(m.is_watertight),'vertices':v,'faces':f,'warnings':w}))";
-      execFile(hunyuanPython, ['-c', qcScript, glbPath], { windowsHide: true }, (qcError, stdout) => { let qualityReport: unknown = { geometry: 0, texture: 0, similarity: 0, watertight: false, vertices: 0, faces: 0, warnings: ['QC çalıştırılamadı'] }; try { if (!qcError) qualityReport = JSON.parse(stdout); } catch { /* fallback */ } resolve({ output, glbPath, generatedAt: new Date().toISOString(), engine: 'hunyuan3d', sourceImage: image, approved: false, qualityReport }); });
-    });
-  }));
+  const python = pythonExecutable(hunyuanPython);
+  context.progress(Math.min(94, 5 + ordinal), `Görsel ${ordinal} hazırlanıyor`);
+  await new Promise<void>((resolve, reject) => {
+    const child = execFileValidated(python, ['-c', cropScript, image, processedImage, String(left), String(top), String(right), String(bottom)], { cwd: projectRoot, windowsHide: true, timeout: 30_000, signal: context.signal }, (cropError) => { context.worker(undefined); cropError ? reject(new Error('CROP_FAILED')) : resolve(); });
+    context.worker(child.pid ? `worker-${child.pid}` : `${context.id}:crop`);
+  });
+  await workerManager.run(python, {
+    jobId: context.id,
+    args: [assertWorkerScript(projectRoot, hunyuanWorker), processedImage, glbPath, '--job-id', context.id],
+    cwd: projectRoot,
+    timeoutMs: 30 * 60_000,
+    signal: context.signal,
+    onWorker: context.worker,
+    onMessage: (message: WorkerMessage) => { if (message.type === 'progress') context.progress(Math.min(97, 5 + Math.floor(((ordinal - 1 + message.progress / 100) / total) * 88)), message.message); },
+  });
+  if (!fs.existsSync(glbPath)) throw new Error('HUNYUAN_OUTPUT_MISSING');
+  validateGlbHeader(glbPath);
+  const qcScript = "import sys,json,trimesh; m=trimesh.load(sys.argv[1],force='mesh'); v=len(m.vertices); f=len(m.faces); w=[]; w += ([] if m.is_watertight else ['Mesh kapalı değil']); print(json.dumps({'geometry':max(0,min(100,70+(20 if m.is_watertight else 0)+(10 if f>1000 else 0))),'texture':0,'similarity':0,'watertight':bool(m.is_watertight),'vertices':v,'faces':f,'warnings':w}))";
+  const quality = await new Promise<string>((resolve) => {
+    const child = execFileValidated(python, ['-c', qcScript, glbPath], { cwd: projectRoot, windowsHide: true, timeout: 30_000, signal: context.signal }, (qcError, stdout) => { context.worker(undefined); resolve(qcError ? '' : stdout); });
+    context.worker(child.pid ? `worker-${child.pid}` : `${context.id}:quality-check`);
+  });
+  let qualityReport: unknown = { geometry: 0, texture: 0, similarity: 0, watertight: false, vertices: 0, faces: 0, warnings: ['QC çalıştırılamadı'] };
+  try { if (quality) qualityReport = JSON.parse(quality); } catch { /* preserve the safe fallback */ }
+  return { output, glbPath, generatedAt: new Date().toISOString(), engine: 'hunyuan3d', sourceImage: image, approved: false, qualityReport };
 }
 
 function generateWithTripoSR(project: ProjectPayload): Promise<{ output: string; glbPath: string; generatedAt: string; approved: false; qualityReport: unknown }> {
+  requireProject(project);
   const status = tripoStatus();
   if (!status.ready) return Promise.reject(new Error('TripoSR kurulumu tamamlanmadı. scripts/setup-triposr.ps1 dosyasını çalıştırın.'));
-  const image = project.sources[0];
-  if (!image || !fs.existsSync(image)) return Promise.reject(new Error('Geçerli bir kaynak görsel bulunamadı.'));
-  const output = path.join(projectRoot, 'generated', `${Date.now()}-${project.metadata.name.replace(/[^a-z0-9_-]+/gi, '-')}`);
-  fs.mkdirSync(output, { recursive: true });
+  const image = requireSource(project.sources[0] ?? '');
+  const output = fs.mkdtempSync(path.join(ensureControlledDirectory(generatedRoot), 'generation-'));
   const focus = project.focus ?? {}; const left = Math.max(0, Math.min(99, Number(focus.left ?? 0))); const top = Math.max(0, Math.min(99, Number(focus.top ?? 0))); const right = Math.max(left + 1, Math.min(100, Number(focus.right ?? 100))); const bottom = Math.max(top + 1, Math.min(100, Number(focus.bottom ?? 100)));
   const processedImage = path.join(output, 'processed-input.png');
   const cropScript = "from PIL import Image; import sys; im=Image.open(sys.argv[1]).convert('RGB'); w,h=im.size; l,t,r,b=map(float,sys.argv[3:]); im.crop((round(w*l/100),round(h*t/100),round(w*r/100),round(h*b/100))).save(sys.argv[2])";
   fs.writeFileSync(path.join(output, 'generation-manifest.json'), JSON.stringify({ schemaVersion: 2, engine: { id: 'triposr', model: 'stabilityai/TripoSR', license: 'MIT' }, projectName: project.metadata.name, sourceImages: project.sources, selectedObject: focus.label ?? 'Tüm fotoğraf', cropPercent: { left, top, right, bottom }, processedImage, generatedAt: new Date().toISOString(), training: { consent: false, eligible: false, reason: 'Explicit project-level consent is required before a dataset export.' } }, null, 2));
-  const args = ['run.py', processedImage, '--output-dir', output, '--model-save-format', 'glb', '--no-remove-bg'];
   const rawGlbPath = path.join(output, '0', 'mesh.glb');
   const glbPath = path.join(output, '0', 'mesh-geometry.glb');
   const generatedAt = new Date().toISOString();
-  return new Promise((resolve, reject) => execFile(tripoPython, ['-c', cropScript, image, processedImage, String(left), String(top), String(right), String(bottom)], { windowsHide: true }, (cropError) => {
+  const python = pythonExecutable(tripoPython); const runScript = assertWorkerScript(tripoRoot, path.join(tripoRoot, 'run.py'));
+  return new Promise((resolve, reject) => execFileValidated(python, ['-c', cropScript, image, processedImage, String(left), String(top), String(right), String(bottom)], { cwd: projectRoot, windowsHide: true, timeout: 30_000 }, (cropError) => {
     if (cropError) return reject(new Error('Seçilen nesne alanı hazırlanamadı.'));
-    execFile(tripoPython, args, { cwd: tripoRoot, windowsHide: true, maxBuffer: 1024 * 1024 }, (error) => {
+    execFileValidated(python, [runScript, processedImage, '--output-dir', output, '--model-save-format', 'glb', '--no-remove-bg'], { cwd: tripoRoot, windowsHide: true, maxBuffer: 1024 * 1024, timeout: 30 * 60_000 }, (error) => {
       if (error) return reject(error);
       if (!fs.existsSync(rawGlbPath)) return reject(new Error('TripoSR üretimi tamamlandı ancak GLB dosyası bulunamadı.'));
       // Geometry review must be neutral: never use the source photograph as an automatic decal.
       const neutralizeScript = "import sys,trimesh,numpy as np; m=trimesh.load(sys.argv[1],force='mesh'); m.visual=trimesh.visual.ColorVisuals(mesh=m,vertex_colors=np.tile([185,194,207,255],(len(m.vertices),1))); m.export(sys.argv[2])";
-      execFile(tripoPython, ['-c', neutralizeScript, rawGlbPath, glbPath], { windowsHide: true }, (neutralizeError) => {
+      execFileValidated(python, ['-c', neutralizeScript, rawGlbPath, glbPath], { cwd: projectRoot, windowsHide: true, timeout: 2 * 60_000 }, (neutralizeError) => {
       if (neutralizeError || !fs.existsSync(glbPath)) return reject(new Error('İnceleme için dokusuz geometri hazırlanamadı.'));
       const qcScript = "import sys,json,trimesh; m=trimesh.load(sys.argv[1],force='mesh'); v=len(m.vertices); f=len(m.faces); w=[]; w += ([] if m.is_watertight else ['Mesh kapalı değil']); w += ([] if f>=100 else ['Düşük yüz sayısı']); print(json.dumps({'geometry':max(0,min(100,70+(20 if m.is_watertight else 0)+(10 if f>1000 else 0))),'texture':0,'similarity':0,'watertight':bool(m.is_watertight),'vertices':v,'faces':f,'warnings':w}))";
-      execFile(tripoPython, ['-c', qcScript, glbPath], { windowsHide: true }, (qcError, stdout) => { let qualityReport: unknown = { geometry: 0, texture: 0, similarity: 0, watertight: false, vertices: 0, faces: 0, warnings: ['QC çalıştırılamadı'] }; try { if (!qcError) qualityReport = JSON.parse(stdout); } catch { /* fallback */ } resolve({ output, glbPath, generatedAt, approved: false, qualityReport }); });
+      execFileValidated(python, ['-c', qcScript, glbPath], { cwd: projectRoot, windowsHide: true, timeout: 30_000 }, (qcError, stdout) => { let qualityReport: unknown = { geometry: 0, texture: 0, similarity: 0, watertight: false, vertices: 0, faces: 0, warnings: ['QC çalıştırılamadı'] }; try { if (!qcError) qualityReport = JSON.parse(stdout); } catch { /* fallback */ } resolve({ output, glbPath, generatedAt, approved: false, qualityReport }); });
       });
     });
   }));
 }
 
-async function generateTexture(project: ProjectPayload): Promise<{ objPath: string; texturePath: string; glbPath: string; generatedAt: string }> {
+async function generateTexture(project: ProjectPayload, context: JobContext): Promise<{ objPath: string; texturePath: string; glbPath: string; generatedAt: string }> {
+  requireProject(project);
+  requireProjectSources(project);
   if (!project.generation?.approved) throw new Error('Önce geometriyi inceleyip “Modeli Onayla” düğmesine basın.');
   const textureEngine = await textureStatus();
   if (!textureEngine.ready) throw new Error(`${textureEngine.message} Fotoğraf, onaylanmış modelin üstüne de kaplanmadı.`);
-  const image = project.sources[0]; const output = project.generation.output;
-  if (!image || !output || !fs.existsSync(image)) throw new Error('Doku için kaynak görsel veya model çıktısı bulunamadı.');
-  const processedImage = path.join(output, 'processed-input.png'); const textureDir = path.join(output, 'texture'); fs.mkdirSync(textureDir, { recursive: true });
-  const glbPath = path.join(textureDir, 'mesh-textured.glb'); const texturePath = path.join(textureDir, 'palette.png'); const worker = path.join(projectRoot, 'scripts', 'apply-palette-texture.py');
-  return new Promise((resolve, reject) => execFile(tripoPython, [worker, project.generation!.glbPath, processedImage, glbPath, texturePath], { cwd: projectRoot, windowsHide: true, maxBuffer: 1024 * 1024 }, (error) => {
-    if (error || !fs.existsSync(glbPath) || !fs.existsSync(texturePath)) return reject(new Error('Doku malzemesi üretilemedi; geometri değişmeden korundu.'));
-    resolve({ objPath: '', texturePath, glbPath, generatedAt: new Date().toISOString() });
-  }));
+  const image = project.sources[0];
+  if (!image || !project.generation.output) throw new Error('Doku için kaynak görsel veya model çıktısı bulunamadı.');
+  const { output, glbPath: sourceGlb } = requireGeneratedOutput(project.generation.output, project.generation.glbPath);
+  const processedImage = path.join(output, 'processed-input.png');
+  const safeProcessedImage = assertContainedFile(generatedRoot, processedImage, new Set(['.png']), 'Hazırlanmış görsel');
+  const textureDir = path.join(output, 'texture'); fs.mkdirSync(textureDir, { recursive: true });
+  if (fs.lstatSync(textureDir).isSymbolicLink() || !isWithin(output, fs.realpathSync(textureDir))) throw new Error('Doku klasörü üretim alanının dışında.');
+  const glbPath = path.join(textureDir, 'mesh-textured.glb'); const texturePath = path.join(textureDir, 'palette.png'); const worker = assertWorkerScript(projectRoot, path.join(projectRoot, 'scripts', 'apply-palette-texture.py'));
+  const python = pythonExecutable(tripoPython);
+  const outputGlbTemp = createTemporarySibling(glbPath, '.glb'); const outputTextureTemp = createTemporarySibling(texturePath, '.png');
+  const sourceGlbTemp = createTemporarySibling(path.join(textureDir, 'source.glb'), '.glb'); const sourceImageTemp = createTemporarySibling(path.join(textureDir, 'source.png'), '.png');
+  try {
+    const model = readFileOnce(sourceGlb, 512 * 1024 * 1024); validateGlbBytes(model); fs.writeFileSync(sourceGlbTemp, model);
+    const sourceImage = readFileOnce(safeProcessedImage, 100 * 1024 * 1024); validateImageBytes(safeProcessedImage, sourceImage); fs.writeFileSync(sourceImageTemp, sourceImage);
+  } catch (error) { for (const temp of [outputGlbTemp, outputTextureTemp, sourceGlbTemp, sourceImageTemp]) fs.rmSync(temp, { force: true }); throw error; }
+  try {
+    context.progress(5, 'Doku girdileri hazırlanıyor');
+    await workerManager.run(python, {
+      jobId: context.id,
+      args: [worker, sourceGlbTemp, sourceImageTemp, outputGlbTemp, outputTextureTemp, '--job-id', context.id],
+      cwd: projectRoot,
+      timeoutMs: 10 * 60_000,
+      signal: context.signal,
+      onWorker: context.worker,
+      onMessage: (message) => { if (message.type === 'progress') context.progress(Math.min(95, message.progress), message.message); },
+    });
+    if (!fs.existsSync(outputGlbTemp) || !fs.existsSync(outputTextureTemp)) throw new Error('TEXTURE_OUTPUT_MISSING');
+    validateGlbBytes(readFileOnce(outputGlbTemp, 512 * 1024 * 1024));
+    commitTemporarySibling(outputGlbTemp, glbPath, glbExtensions, 'Doku modeli');
+    commitTemporarySibling(outputTextureTemp, texturePath, new Set(['.png']), 'Doku görseli');
+    return { objPath: '', texturePath, glbPath, generatedAt: new Date().toISOString() };
+  } finally { for (const temp of [outputGlbTemp, outputTextureTemp, sourceGlbTemp, sourceImageTemp]) fs.rmSync(temp, { force: true }); }
 }
 
 function exportGeneratedModel(project: ProjectPayload): Promise<string | null> {
-  const glbPath = project.generation?.glbPath;
-  if (!glbPath || !fs.existsSync(glbPath)) return Promise.reject(new Error('Dışa aktarılacak gerçek bir üretim bulunamadı. Önce TripoSR ile üretim yapın.'));
-  return dialog.showSaveDialog({ defaultPath: `${project.metadata.name || 'mesh'}.glb`, filters: [{ name: 'GLB model', extensions: ['glb'] }, { name: 'Wavefront OBJ', extensions: ['obj'] }] }).then((result) => {
+  requireProject(project);
+  if (!project.generation?.glbPath) return Promise.reject(new Error('Dışa aktarılacak model bulunamadı.'));
+  const glbPath = requireGeneratedGlb(project.generation.glbPath);
+  return dialog.showSaveDialog({ defaultPath: `${project.metadata.name || 'mesh'}.glb`, properties: ['showOverwriteConfirmation'], filters: [{ name: 'GLB model', extensions: ['glb'] }, { name: 'Wavefront OBJ', extensions: ['obj'] }] }).then((result) => {
     if (result.canceled || !result.filePath) return null;
-    if (path.extname(result.filePath).toLowerCase() !== '.obj') { fs.copyFileSync(glbPath, result.filePath); return result.filePath; }
+    const destination = assertSafeDestination(result.filePath, exportExtensions, 'Dışa aktarma');
+    const model = readFileOnce(glbPath, 512 * 1024 * 1024); validateGlbBytes(model);
+    const outputTemp = createTemporarySibling(destination, path.extname(destination).toLowerCase());
+    if (path.extname(destination).toLowerCase() !== '.obj') {
+      try { fs.writeFileSync(outputTemp, model); commitTemporarySibling(outputTemp, destination, exportExtensions, 'Dışa aktarma'); return destination; }
+      finally { fs.rmSync(outputTemp, { force: true }); }
+    }
+    const python = pythonExecutable(tripoPython);
     const script = "import sys,trimesh; mesh=trimesh.load(sys.argv[1], force='mesh'); mesh.export(sys.argv[2])";
-    return new Promise<string>((resolve, reject) => execFile(tripoPython, ['-c', script, glbPath, result.filePath], { windowsHide: true }, (error) => error ? reject(new Error('GLB → OBJ dönüşümü başarısız oldu.')) : resolve(result.filePath)));
+    const sourceTemp = createTemporarySibling(destination, '.glb');
+    try { fs.writeFileSync(sourceTemp, model); }
+    catch (error) { fs.rmSync(sourceTemp, { force: true }); fs.rmSync(outputTemp, { force: true }); throw error; }
+    return new Promise<string>((resolve, reject) => {
+      try { execFileValidated(python, ['-c', script, sourceTemp, outputTemp], { cwd: projectRoot, windowsHide: true, timeout: 2 * 60_000 }, (error) => {
+        try { if (error) throw new Error('GLB → OBJ dönüşümü başarısız oldu.'); commitTemporarySibling(outputTemp, destination, exportExtensions, 'Dışa aktarma'); resolve(destination); }
+        catch (cause) { reject(cause); }
+        finally { fs.rmSync(sourceTemp, { force: true }); fs.rmSync(outputTemp, { force: true }); }
+      }); } catch (error) { fs.rmSync(sourceTemp, { force: true }); fs.rmSync(outputTemp, { force: true }); reject(error); }
+    });
   });
 }
 
-function listLibrary(): LibraryAsset[] { try { return JSON.parse(fs.readFileSync(path.join(libraryRoot, 'index.json'), 'utf8')); } catch { return []; } }
+function listLibrary(): LibraryAsset[] { try { const indexPath = assertLibraryIndexSafe(); const value: unknown = JSON.parse(readFileOnce(indexPath, 5 * 1024 * 1024).toString('utf8')); if (!Array.isArray(value)) return []; return value.filter((item): item is LibraryAsset => isRecord(item) && typeof item.id === 'string' && item.id.length <= 100 && typeof item.name === 'string' && item.name.length <= 160 && typeof item.modelPath === 'string' && item.modelPath.length <= 4096 && typeof item.createdAt === 'string' && typeof item.engine === 'string' && (item.sourceImage === undefined || typeof item.sourceImage === 'string')); } catch { return []; } }
 function addToLibrary(project: ProjectPayload): LibraryAsset {
-  if (!project.generation?.glbPath || !fs.existsSync(project.generation.glbPath)) throw new Error('Kütüphaneye eklenecek gerçek GLB model bulunamadı.');
-  fs.mkdirSync(libraryRoot, { recursive: true });
-  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; const folder = path.join(libraryRoot, id); fs.mkdirSync(folder);
-  const modelPath = path.join(folder, 'model.glb'); fs.copyFileSync(project.generation.glbPath, modelPath);
+  requireProject(project);
+  requireProjectSources(project);
+  if (!project.generation?.glbPath) throw new Error('Kütüphaneye eklenecek gerçek GLB model bulunamadı.');
+  const sourceModel = requireGeneratedGlb(project.generation.glbPath);
+  const indexPath = assertLibraryIndexSafe(); const library = path.dirname(indexPath);
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; const folder = path.join(library, id); fs.mkdirSync(folder);
+  const modelPath = path.join(folder, 'model.glb'); const model = readFileOnce(sourceModel, 512 * 1024 * 1024); validateGlbBytes(model); fs.writeFileSync(modelPath, model, { flag: 'wx', mode: 0o600 });
   const asset: LibraryAsset = { id, name: project.metadata.name || 'Adsız Model', modelPath, createdAt: new Date().toISOString(), sourceImage: project.sources[0], engine: 'hunyuan3d' };
-  fs.writeFileSync(path.join(libraryRoot, 'index.json'), JSON.stringify([asset, ...listLibrary()], null, 2)); return asset;
+  const indexTemp = createTemporarySibling(indexPath, '.json');
+  try { fs.writeFileSync(indexTemp, JSON.stringify([asset, ...listLibrary()], null, 2)); fs.renameSync(indexTemp, indexPath); }
+  finally { fs.rmSync(indexTemp, { force: true }); }
+  return asset;
 }
 
-app.whenReady().then(() => {
-  ipcMain.handle('hardware:inspect', inspectHardware);
-  ipcMain.handle('engine:status', hunyuanStatus);
-  ipcMain.handle('engine:texture-status', textureStatus);
-  ipcMain.handle('engine:generate-geometry', async (_event, project: ProjectPayload) => {
-    const sources = project.generationMode === 'batch' ? project.sources : project.sources.slice(0, 1);
-    const results = [];
-    for (let index = 0; index < sources.length; index += 1) results.push(await generateHunyuanGeometry(project, sources[index], index + 1));
-    return { results };
+if (hasSingleInstanceLock) app.whenReady().then(() => {
+  installCsp();
+  const jobExecutor = new JobExecutor({
+    'geometry-generation': async (job, context) => {
+      const project = requireProjectSources(requireProject(job.input.project));
+      const sources = project.generationMode === 'batch' ? project.sources : project.sources.slice(0, 1);
+      if (!sources.length) throw new Error('Önce görsel ekleyin.');
+      const results = [];
+      for (let index = 0; index < sources.length; index += 1) {
+        context.progress(Math.min(95, Math.floor(index / sources.length * 90)), `Görsel ${index + 1}/${sources.length} kuyruğa alındı`);
+        results.push(await generateHunyuanGeometry(project, sources[index], index + 1, sources.length, context));
+      }
+      return { results };
+    },
+    'texture-generation': async (job, context) => {
+      const project = requireProjectSources(requireProject(job.input.project));
+      return { texture: await generateTexture(project, context) };
+    },
   });
-  ipcMain.handle('engine:generate-texture', (_event, project: ProjectPayload) => generateTexture(project));
-  ipcMain.handle('images:choose', async () => { const result = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'tif', 'tiff', 'bmp', 'raw', 'dng'] }] }); return result.canceled ? [] : result.filePaths; });
-  ipcMain.handle('images:choose-folder', async () => { const result = await dialog.showOpenDialog({ properties: ['openDirectory'] }); if (result.canceled || !result.filePaths[0]) return []; const allowed = new Set(['.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp', '.raw', '.dng']); return fs.readdirSync(result.filePaths[0], { withFileTypes: true }).filter((entry) => entry.isFile() && allowed.has(path.extname(entry.name).toLowerCase())).map((entry) => path.join(result.filePaths[0], entry.name)); });
-  ipcMain.handle('project:save', async (_event, project: ProjectPayload) => { const result = await dialog.showSaveDialog({ defaultPath: `${project.metadata.name || 'Untitled Model'}.my3d`, filters: [{ name: 'Mesh AI Project', extensions: ['my3d'] }] }); if (result.canceled || !result.filePath) return null; saveContainer(result.filePath, project); return result.filePath; });
-  ipcMain.handle('project:open', async () => { const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Mesh AI Project', extensions: ['my3d'] }] }); if (result.canceled || !result.filePaths[0]) return null; const zip = new AdmZip(result.filePaths[0]); const entry = zip.getEntry('project.json'); if (!entry) throw new Error('Invalid .my3d file: project.json is missing.'); return { path: result.filePaths[0], project: JSON.parse(entry.getData().toString('utf8')) }; });
-  ipcMain.handle('project:export', async (_event, project: ProjectPayload) => exportGeneratedModel(project));
-  ipcMain.handle('library:add', async (_event, project: ProjectPayload) => addToLibrary(project));
-  ipcMain.handle('library:list', () => listLibrary());
+  let jobRepository: FileJobRepository;
+  let projectOwnership: ProjectOwnershipRepository;
+  try {
+    jobRepository = new FileJobRepository(app.getPath('userData'));
+    projectOwnership = new ProjectOwnershipRepository(app.getPath('userData'));
+    jobManager = new JobManager(jobRepository, jobExecutor, 1, (message) => dialog.showErrorBox('Görev geçmişi kaydedilemedi', message));
+    jobManager.initialize();
+  } catch (error) {
+    dialog.showErrorBox('Görev geçmişi açılamadı', error instanceof Error ? error.message : 'Görev geçmişi güvenli biçimde açılamadı.');
+    app.quit();
+    return;
+  }
+  if (jobRepository.getRecoveryNotice()) void dialog.showMessageBox({ type: 'warning', title: 'Görev geçmişi onarıldı', message: jobRepository.getRecoveryNotice()!, detail: 'Karantinaya alınan özgün dosya korunmuştur.' });
+  const legacyJobCount = jobManager.legacyJobCount(projectOwnership.knownScopeIds());
+  if (legacyJobCount > 0) void dialog.showMessageBox({ type: 'warning', title: 'Eski görev geçmişi korunuyor', message: `${legacyJobCount} eski veya artık dosya sahipliği doğrulanamayan görev güvenli proje kapsamıyla eşleştirilemediği için erişime kapatıldı. Kayıtlar silinmedi.` });
+  jobManager.subscribe(() => publishScopedJobs());
+  handle('hardware:inspect', (_event, ...args) => { noArgs(args); return inspectHardware(); });
+  handle('engine:status', (_event, ...args) => { noArgs(args); return hunyuanStatus(); });
+  handle('engine:texture-status', (_event, ...args) => { noArgs(args); return textureStatus(); });
+  handle('jobs:list', (_event, ...args) => { noArgs(args); return (activeProjectScopeId ? jobManager?.list(activeProjectScopeId) ?? [] : []).map(toJobSummary); });
+  handle('jobs:result', createJobResultIpcHandler(() => jobManager!, () => activeProjectScopeId, validatedJobResult));
+  handle('jobs:create', createScopedJobCreateIpcHandler(() => activeProjectId, () => activeProjectScopeId, validateJobRequest, (type, payload, projectScopeId) => {
+    const project = requireProjectSources(payload);
+    if (type === 'geometry-generation' && !hunyuanStatus().ready) throw new Error(hunyuanStatus().message);
+    if (type === 'texture-generation' && !project.generation?.approved) throw new Error('Doku görevi için önce geometriyi onaylayın.');
+    return toJobSummary(jobManager!.create(type, project, projectScopeId));
+  }));
+  handle('jobs:cancel', (_event, id) => { if (!activeProjectScopeId) throw new Error('Önce bir proje açın.'); jobManager!.cancel(validateJobId(id), activeProjectScopeId); return jobManager!.list(activeProjectScopeId).map(toJobSummary); });
+  handle('jobs:retry', createScopedJobRetryIpcHandler(() => activeProjectId, () => activeProjectScopeId, (payload) => validateJobRequest('geometry-generation', payload).project, (id, payload, projectScopeId) => {
+    const project = requireProjectSources(payload);
+    return toJobSummary(jobManager!.retry(id, project, projectScopeId));
+  }));
+  handle('jobs:resume', (_event, ...args) => { noArgs(args); if (!activeProjectScopeId) throw new Error('Önce bir proje açın.'); jobManager!.resumeQueue(activeProjectScopeId); return jobManager!.list(activeProjectScopeId).map(toJobSummary); });
+  handle('images:choose', async (_event, ...args) => { noArgs(args); const result = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: 'Görseller', extensions: [...IMAGE_EXTENSIONS].map((ext) => ext.slice(1)) }] }); if (result.canceled) return []; const selected = result.filePaths.map((file) => { const safe = assertRegularFile(file, IMAGE_EXTENSIONS, 'Kaynak'); assertImageSignature(safe); return safe; }); selected.forEach((file) => approvedSources.authorizeDialogSelection(file)); return selected; });
+  handle('images:choose-folder', async (_event, ...args) => { noArgs(args); const result = await dialog.showOpenDialog({ properties: ['openDirectory'] }); if (result.canceled || !result.filePaths[0]) return []; const files = fs.readdirSync(result.filePaths[0], { withFileTypes: true }).filter((entry) => entry.isFile() && !entry.isSymbolicLink() && IMAGE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())).map((entry) => { const safe = assertRegularFile(path.join(result.filePaths[0], entry.name), IMAGE_EXTENSIONS, 'Kaynak'); assertImageSignature(safe); return safe; }); files.forEach((file) => approvedSources.authorizeDialogSelection(file)); return files; });
+  handle('project:new', (_event, ...args) => { if (args.length !== 1 || typeof args[0] !== 'string' || args[0].length > 160) throw new Error('Yeni proje adı geçersiz.'); activeProjectPath = null; const project = createNewProject(args[0], app.getVersion()); activeProjectId = project.projectId; activeProjectScopeId = randomUUID(); publishScopedJobs(); return project; });
+  handle('project:save', createSessionProjectPayloadHandler(() => activeProjectId, async (project) => {
+    if (!activeProjectScopeId) throw new Error('Proje görev kapsamı bulunamadı.');
+    let destination = activeProjectPath;
+    if (!destination) {
+      const safeName = project.metadata.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 100) || 'Untitled Model';
+      const result = await dialog.showSaveDialog({ defaultPath: `${safeName}.my3d`, properties: ['showOverwriteConfirmation'], filters: [{ name: 'Mesh AI Projesi', extensions: ['my3d'] }] });
+      if (result.canceled || !result.filePath) return null;
+      destination = result.filePath;
+    }
+    const saved = saveProjectFile(destination, project, app.getVersion());
+    projectOwnership.bindSavedFile(saved.path, activeProjectScopeId);
+    activeProjectPath = saved.path;
+    try { rememberProject(app.getPath('userData'), saved.path, saved.project); } catch (error) { console.error('[PROJECT:RECENT] Kayıt güncellenemedi.'); }
+    return saved;
+  }));
+  handle('project:save-as', createSessionProjectPayloadHandler(() => activeProjectId, async (project) => {
+    if (!activeProjectScopeId) throw new Error('Proje görev kapsamı bulunamadı.');
+    const safeName = project.metadata.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 100) || 'Untitled Model';
+    const result = await dialog.showSaveDialog({ defaultPath: `${safeName}.my3d`, properties: ['showOverwriteConfirmation'], filters: [{ name: 'Mesh AI Projesi', extensions: ['my3d'] }] });
+    if (result.canceled || !result.filePath) return null;
+    const saved = saveProjectFile(result.filePath, project, app.getVersion());
+    activeProjectScopeId = projectOwnership.saveAs(saved.path, activeProjectPath, activeProjectScopeId);
+    activeProjectPath = saved.path;
+    publishScopedJobs();
+    try { rememberProject(app.getPath('userData'), saved.path, saved.project); } catch { console.error('[PROJECT:RECENT] Kayıt güncellenemedi.'); }
+    return saved;
+  }));
+  handle('project:open', async (_event, ...args) => {
+    noArgs(args);
+    const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Mesh AI Projesi', extensions: ['my3d'] }] });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const opened = openProjectFile(result.filePaths[0], app.getVersion());
+    const scopeId = projectOwnership.getOrCreate(opened.path);
+    activeProjectPath = opened.path;
+    activeProjectId = opened.project.projectId;
+    activeProjectScopeId = scopeId;
+    publishScopedJobs();
+    try { rememberProject(app.getPath('userData'), opened.path, opened.project); } catch { console.error('[PROJECT:RECENT] Kayıt güncellenemedi.'); }
+    return opened;
+  });
+  handle('project:open-recent', (_event, id) => {
+    if (typeof id !== 'string') throw new Error('Son proje kimliği geçersiz.');
+    const opened = openRecentProject(app.getPath('userData'), id, app.getVersion());
+    const scopeId = projectOwnership.getOrCreate(opened.path);
+    activeProjectPath = opened.path;
+    activeProjectId = opened.project.projectId;
+    activeProjectScopeId = scopeId;
+    publishScopedJobs();
+    try { rememberProject(app.getPath('userData'), opened.path, opened.project); } catch { console.error('[PROJECT:RECENT] Kayıt güncellenemedi.'); }
+    return opened;
+  });
+  handle('project:recent', (_event, ...args) => { noArgs(args); return listRecentProjects(app.getPath('userData'), app.getVersion()); });
+  handle('project:close', (_event, ...args) => { noArgs(args); activeProjectPath = null; activeProjectId = null; activeProjectScopeId = null; publishScopedJobs(); });
+  handle('app:approve-window-close', (_event, ...args) => { noArgs(args); if (!mainWindow) return; allowWindowClose = true; mainWindow.close(); });
+  handle('project:export', (_event, payload) => exportGeneratedModel(requireProject(payload)));
+  handle('library:add', (_event, payload) => addToLibrary(requireProject(payload)));
+  handle('library:list', (_event, ...args) => { noArgs(args); return listLibrary(); });
   // Send a cloneable typed array rather than Node's Buffer object. Buffer can be
   // serialized as { type, data } and then results in an empty GLB in Three.js.
-  ipcMain.handle('model:read', async (_event, filePath: string) => new Uint8Array(fs.readFileSync(filePath)));
+  handle('model:read', (_event, filePath) => { if (typeof filePath !== 'string' || filePath.length > 4096) throw new Error('Model yolu geçersiz.'); const library = ensureControlledDirectory(libraryRoot); const safePath = assertContainedFile(library, filePath, glbExtensions, 'Kütüphane modeli'); const bytes = readFileOnce(safePath, 100 * 1024 * 1024); validateGlbBytes(bytes); return new Uint8Array(bytes); });
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+let shutdownStarted = false;
+let shutdownComplete = false;
+app.on('before-quit', (event) => {
+  if (!jobManager || shutdownComplete) return;
+  event.preventDefault();
+  if (shutdownStarted) return;
+  shutdownStarted = true;
+  void jobManager.shutdown().then(() => { shutdownComplete = true; app.quit(); }, (error) => {
+    console.error(`[JOBS:STORE] Kapanış kalıcılık hatası (${error instanceof Error ? error.name : 'UNKNOWN'}).`);
+    dialog.showErrorBox('Görev geçmişi kaydedilemedi', 'Uygulama kapanırken görev geçmişi diske kaydedilemedi.');
+    shutdownComplete = true;
+    app.quit();
+  });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

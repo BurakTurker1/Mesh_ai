@@ -1,5 +1,7 @@
 # Mesh AI
 
+> Sürüm kapsamı, güvenlik ve bilinen sınırlamalar için [Değişiklik Günlüğü](CHANGELOG.md) dosyasına bakın.
+
 Windows üzerinde çalışan, fotoğraflardan yerel 3B varlık üretimi için masaüstü stüdyosu.
 
 Mesh AI üretimi iki aşamaya ayırır: önce dokusuz geometri üretilir ve onaylanır; doku işlemi daha sonra uygun UV/PBR motoruyla uygulanır. Kaynak fotoğrafı rastgele bir şeklin üzerine kaplamaz.
