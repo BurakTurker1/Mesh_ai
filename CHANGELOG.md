@@ -31,6 +31,14 @@ Mesh AI, Windows için yerel öncelikli bir 3B varlık üretim stüdyosudur. Rea
 - Single-instance koruması aynı uygulamanın ikinci örneğinin görev yazıcısı başlatmasını engeller.
 - Ana süreçte tutulan proje oturumu ve `projectScopeId`, görev listesi, oluşturma, retry ve sonuç erişimini proje dosyasının sahiplik kapsamına bağlar.
 
+## M04 — GLB kalite kontrolü
+
+- M03 `JobManager` üzerine proje kapsamıyla yalıtılmış `model-quality` işi eklendi. Kalite kaynakları yalnız aynı aktif proje kapsamındaki tamamlanmış ve doğrulanmış geometri işi GLB çıktılarından türetilir.
+- GLB 2'nin desteklenen alt kümesinde geometri/topoloji, normal, UV koordinatı varlığı ve temel materyal/texture referansları analiz edilir. Raporlar ölçümleri, kapsam durumunu, skorları ve bulguları içerir.
+- Yetkilendirilmiş GLB, boyut/yol/reparse/hardlink ve dosya kimliği kontrollerinden sonra snapshot olarak worker thread'e aktarılır; analiz sırasında kaynak değişikliği ayrıca doğrulanır.
+- Türkçe UI ilerleme, iptal, retry ve asset'e bağlı rapor seçimini sunar. Analiz genel amaçlı glTF/OBJ/STL parser'ı veya mesh onarım aracı değildir.
+- GLB raster texture içeriği tam çözülmez. Gerçek UV unwrap ve PBR harita üretimi M05 kapsamıdır. Mevcut palette işçisi vertex color üretir; UV atlası üretmez.
+
 ## Güvenlik ve güvenilirlik düzeltmeleri
 
 - **M03-R1:** Görev deposu şema/kök doğrulaması, bozuk depo karantinası, benzersiz karantina adı, kalıcı yazım hata yönetimi, worker protokolü ve süreç sonlandırma sınırları güçlendirildi.
@@ -40,17 +48,17 @@ Mesh AI, Windows için yerel öncelikli bir 3B varlık üretim stüdyosudur. Rea
 
 ## Test ve doğrulama
 
-Önceki M03-R4 doğrulamasında **92 test başarılı**, **1 test atlandı**; `npm run typecheck`, `npm run build` ve `git diff --check` başarılıydı. Bu sonuçlar önceki doğrulama raporuna aittir; bu changelog hazırlığında çalıştırılacak yeni kontrollerin sonucu farklıysa yeni sonuç esas alınmalıdır. Atlanan test platformun sembolik bağlantı oluşturma desteğine bağlıdır.
+2026-12-02 M04 release kontrolünde `npm run typecheck`, `npm run build` ve `git diff --check` başarılı; `npm test` 129 test geçti ve 2 symlink testi atlandı. Windows normal runtime smoke testinde `npm start` Vite/Electron penceresini açtı, React UI yüklendi ve İşler ekranındaki yenileme `jobs()` IPC'sinden boş liste aldı. Aktif kayıtlı proje olmadığı için `qualityAssets()` IPC'si çağrılmadı; gerçek GLB üretimi/analizi yapılmadı. Ayrı Windows dosya sistemi çalıştırmasında güvenlik junction/reparse dışa yönlendirme testi geçti; M04 kaynak dosya symlink testi atlandı. Build ana Vite chunk için 500 kB boyut uyarısı verdi.
 
 ## Bilinen sınırlamalar
 
-- Gerçek Electron Windows runtime doğrulaması yapılmadı; `0x80000003 (STATUS_BREAKPOINT)` sorunu çözülmüş değildir.
+- Normal Windows runtime smoke testinde arayüz açıldı; gerçek Electron uygulama yaşam döngüsünün tamamı, kayıtlı proje kapsamındaki `qualityAssets()` ve kalite worker uçtan uca doğrulaması yapılmadı. Önceki `0x80000003 (STATUS_BREAKPOINT)` testleri sandbox/başka başlatma koşullarındaydı; bu smoke test kök neden incelemesi değildir.
 - Hunyuan3D/Python/CUDA zincirinin gerçek donanımda çalışması doğrulanmadı.
-- Electron uygulama yaşam döngüsü, BrowserWindow ve gerçek IPC ile uçtan uca test edilmedi.
+- Gerçek üretim GLB üzerinde M04 analizi ve Hunyuan3D/Python/CUDA üretim zinciri doğrulanmadı.
 - 3B sahne editörü, gerçek UV/PBR üretimi, mesh repair, optimizasyon, rigging ve animasyon tamamlanmış modüller değildir.
 - Vite production build sırasında 500 kB üzeri bundle uyarısı verir.
 - Yerel dosya seçimi ile dosya açma/yazma arasındaki Windows TOCTOU yarışlarına karşı tüm olasılıklar giderilmiş değildir; mevcut güvenlik dokümantasyonundaki platform sınırlamaları geçerlidir.
 
 ## Sonraki aşamalar
 
-M04 ve sonraki modüller henüz başlatılmadı.
+M05 UV unwrap ve gerçek PBR texture üretimi henüz başlamadı.

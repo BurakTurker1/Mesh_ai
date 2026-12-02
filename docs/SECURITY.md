@@ -2,7 +2,7 @@
 
 ## Electron penceresi
 
-Renderer penceresinde `contextIsolation`, `sandbox` ve `webSecurity` etkindir; Node entegrasyonu ve güvensiz içerik çalıştırma kapalıdır. Üretimde CSP yalnızca yerel dosya uygulamasına izin verir. Geliştirme CSP'si ayrıca Vite için `localhost:5173` ve WebSocket bağlantısını sınırlar. Uygulama dışı gezinme, yeni pencere ve webview istekleri engellenir.
+Renderer penceresinde `contextIsolation`, `sandbox` ve `webSecurity` etkindir; Node entegrasyonu ve güvensiz içerik çalıştırma kapalıdır. Üretimde CSP yalnızca yerel dosya uygulamasına izin verir. Geliştirme CSP'si ayrıca Vite için `127.0.0.1:5173` ve WebSocket bağlantısını sınırlar. Uygulama dışı gezinme, yeni pencere ve webview istekleri engellenir.
 
 ## IPC
 
@@ -30,7 +30,7 @@ Renderer'a dosya sistemi hatalarının tam yolu veya çağrı yığını gönder
 
 ## Kalan sınırlamalar
 
-- Uygulamanın geliştirme sunucusu yerel `localhost:5173` adresinde çalıştığından, geliştirme oturumunda aynı origin'e erişebilen yerel bir süreç Vite içeriğini etkileyebilir. Üretim CSP'si geliştirme istisnalarını içermez.
+- Uygulamanın geliştirme sunucusu yerel `127.0.0.1:5173` adresinde çalıştığından, geliştirme oturumunda aynı origin'e erişebilen yerel bir süreç Vite içeriğini etkileyebilir. Üretim CSP'si geliştirme istisnalarını içermez.
 - Arşiv ve GLB okumaları tek açık tanıtıcıdan yapılır ve boyut/zaman damgası değişiklikleri kontrol edilir. Windows'ta Node.js tüm reparse-point durumlarında `O_NOFOLLOW` garantisi sunmadığından, dosya seçimi ile açma arasındaki eşzamanlı yerel dosya değiştirme yarışı tümüyle ortadan kaldırılamaz. Dışa aktarmada geçici dosya ve rename kullanılır; hedefin son kontrolü ile rename arasında platformlar arası atomik “yalnızca aynı hedefse değiştir” işlemi yoktur. Bu nedenle yerel, aynı kullanıcı yetkisine sahip saldırganlara karşı tam yarış koruması iddia edilmez.
 - `raw` görsellerin biçim doğrulaması uzantı ve dosya türü kontrolüyle sınırlıdır; içerik çözümleme Python görüntü kütüphanesine bırakılır.
 - Python paketleri ve motor işçi betikleri yerel kurulumdur. İmzalı dağıtım, paket bütünlüğü ve model kaynağı doğrulaması ayrı dağıtım güvenliği çalışması gerektirir.

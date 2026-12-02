@@ -15,6 +15,7 @@ import { isTrustedIpcSender } from '../electron/security';
 import { WorkerManager } from '../electron/worker-manager';
 import { acquireSingleInstance } from '../electron/single-instance';
 import { createJobResultIpcHandler, requireActiveProjectPayload } from '../electron/project-session';
+import { QUALITY_ANALYZER_VERSION } from '../src/quality-types';
 
 const directories: string[] = [];
 const managers: JobManager[] = [];
@@ -125,6 +126,20 @@ describe('persistent JobManager', () => {
     await waitFor(() => service.get(created.id)?.status === 'completed');
     expect(service.get(created.id)).toMatchObject({ status: 'completed', progress: 100, result: { ok: true } });
     expect(repo.records[0]?.status).toBe('completed');
+  });
+
+  it('persists model-quality jobs and preserves the opaque asset contract on explicit retry', async () => {
+    const repo = new MemoryRepository(); let attempts = 0;
+    const service = manager(async (job) => { attempts += 1; expect(job.type).toBe('model-quality'); if (attempts === 1) throw new Error('QUALITY_TEST_FAILURE'); return { status: 'completed' }; }, repo);
+    const assetId = randomUUID();
+    const inputProject = project();
+    const created = service.create('model-quality', inputProject, TEST_SCOPE, { assetId, analysisProfile: 'default-v1', analyzerVersion: QUALITY_ANALYZER_VERSION });
+    await waitFor(() => service.get(created.id)?.status === 'failed');
+    expect(repo.records[0]?.input).toMatchObject({ assetId, analysisProfile: 'default-v1', analyzerVersion: QUALITY_ANALYZER_VERSION });
+    const retried = service.retry(created.id, inputProject, TEST_SCOPE);
+    await waitFor(() => service.get(retried.id)?.status === 'completed');
+    expect(service.get(retried.id)?.input).toMatchObject({ assetId, analysisProfile: 'default-v1', analyzerVersion: QUALITY_ANALYZER_VERSION });
+    expect(attempts).toBe(2);
   });
 
   it('does not allow a late worker progress callback to mutate a terminal job', async () => {

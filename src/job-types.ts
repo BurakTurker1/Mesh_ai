@@ -1,6 +1,7 @@
 import type { Project } from './types';
+import { QUALITY_ANALYZER_VERSION } from './quality-types';
 
-export type JobType = 'geometry-generation' | 'texture-generation';
+export type JobType = 'geometry-generation' | 'texture-generation' | 'model-quality';
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 export type JobError = { code: string; message: string };
 
@@ -18,7 +19,7 @@ export type JobRecord = {
   projectId: string;
   /** Main-process ownership key. Missing only on pre-scope legacy records. */
   projectScopeId?: string;
-  input: { project: Project };
+  input: { project: Project; assetId?: string; analysisProfile?: string; analyzerVersion?: string };
   result?: unknown;
   error?: JobError;
   cancelRequested: boolean;
@@ -35,7 +36,7 @@ export function isJobRecord(value: unknown): value is JobRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
   if (typeof item.id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(item.id)) return false;
-  if (!['geometry-generation', 'texture-generation'].includes(String(item.type)) || typeof item.name !== 'string' || item.name.length > 160) return false;
+  if (!['geometry-generation', 'texture-generation', 'model-quality'].includes(String(item.type)) || typeof item.name !== 'string' || item.name.length > 160) return false;
   if (!['queued', 'running', 'completed', 'failed', 'cancelled'].includes(String(item.status))) return false;
   if (!Number.isInteger(item.progress) || Number(item.progress) < 0 || Number(item.progress) > 100) return false;
   if (item.progressMessage !== undefined && (typeof item.progressMessage !== 'string' || item.progressMessage.length > 160)) return false;
@@ -50,6 +51,9 @@ export function isJobRecord(value: unknown): value is JobRecord {
   if (item.projectScopeId !== undefined && (typeof item.projectScopeId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(item.projectScopeId))) return false;
   if (!item.input || typeof item.input !== 'object' || Array.isArray(item.input) || !('project' in item.input)) return false;
   if (!item.input.project || typeof item.input.project !== 'object' || Array.isArray(item.input.project) || !('projectId' in item.input.project) || item.input.project.projectId !== item.projectId) return false;
+  const jobInput = item.input as { project: unknown; assetId?: unknown; analysisProfile?: unknown; analyzerVersion?: unknown };
+  if (item.type === 'model-quality' && (typeof jobInput.assetId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(jobInput.assetId) || jobInput.analysisProfile !== 'default-v1' || jobInput.analyzerVersion !== QUALITY_ANALYZER_VERSION)) return false;
+  if (item.type !== 'model-quality' && (jobInput.assetId !== undefined || jobInput.analysisProfile !== undefined || jobInput.analyzerVersion !== undefined)) return false;
   if (typeof item.cancelRequested !== 'boolean') return false;
   if (item.workerId !== undefined && (typeof item.workerId !== 'string' || item.workerId.length > 128)) return false;
   if (item.error !== undefined) {

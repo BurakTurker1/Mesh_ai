@@ -5,9 +5,9 @@
   "description": "Local-first AI 3D asset generation studio",
   "main": "dist-electron/main.js",
   "scripts": {
-    "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && electron .\"",
-    "build": "tsc -b && vite build && tsup electron/main.ts electron/preload.ts --format cjs --out-dir dist-electron --external electron",
-    "start": "electron .",
+    "dev": "node scripts/dev-electron.mjs",
+    "build": "tsc -b && vite build && tsup electron/main.ts electron/preload.ts electron/quality-worker.ts --format cjs --out-dir dist-electron --external electron",
+    "start": "node scripts/dev-electron.mjs",
     "test": "vitest run",
     "typecheck": "tsc -b --pretty false"
   },

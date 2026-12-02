@@ -17,8 +17,8 @@ class FakeIpcMain {
   }
 }
 
-function event(url = 'http://localhost:5173/', main = true): IpcMainInvokeEvent {
-  const mainFrame = { url: main ? url : 'http://localhost:5173/' };
+function event(url = 'http://127.0.0.1:5173/', main = true): IpcMainInvokeEvent {
+  const mainFrame = { url: main ? url : 'http://127.0.0.1:5173/' };
   const senderFrame = main ? mainFrame : { url };
   return { senderFrame, sender: { mainFrame } } as unknown as IpcMainInvokeEvent;
 }
@@ -36,7 +36,7 @@ describe('registered secure IPC integration', () => {
     register(ipc, 'echo', (_event, value) => value);
     await expect(ipc.invoke('echo', event(), 'ok')).resolves.toBe('ok');
     await expect(ipc.invoke('echo', event('http://localhost.evil:5173/'), 'bad')).rejects.toThrow('Yetkisiz');
-    await expect(ipc.invoke('echo', event('http://localhost:5173/', false), 'subframe')).rejects.toThrow('Yetkisiz');
+    await expect(ipc.invoke('echo', event('http://127.0.0.1:5173/', false), 'subframe')).rejects.toThrow('Yetkisiz');
   });
 
   it.each(['project:save', 'project:save-as'])('rejects spoofed project identity and ignores renderer scope values on %s', async (channel) => {

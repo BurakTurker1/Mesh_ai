@@ -5,6 +5,7 @@ import type { JobRepository } from './job-repository';
 import { JobQueue } from './job-queue';
 import { JobEventEmitter } from './job-events';
 import { JobExecutor, type JobContext, type JobOperation } from './job-executor';
+import { QUALITY_ANALYZER_VERSION } from '../src/quality-types';
 const terminal = new Set<JobStatus>(['completed', 'failed', 'cancelled']);
 const now = () => new Date().toISOString();
 
@@ -65,17 +66,20 @@ export class JobManager {
     return this.getResult(id, activeProjectScopeId);
   }
 
-  create(type: JobType, project: Project, projectScopeId: string): JobRecord {
+  create(type: JobType, project: Project, projectScopeId: string, quality?: { assetId: string; analysisProfile: string; analyzerVersion: string }): JobRecord {
     if (!this.accepting) throw new Error('Uygulama kapanırken yeni görev alınamaz.');
     this.assertScope(projectScopeId);
-    if (!['geometry-generation', 'texture-generation'].includes(type)) throw new Error('Görev türü izin verilen listede değil.');
-    const sameInput = JSON.stringify(project);
-    const duplicate = [...this.jobs.values()].find((job) => (job.status === 'queued' || job.status === 'running') && job.type === type && job.projectScopeId === projectScopeId && JSON.stringify(job.input.project) === sameInput);
+    if (!['geometry-generation', 'texture-generation', 'model-quality'].includes(type)) throw new Error('Görev türü izin verilen listede değil.');
+    if (type === 'model-quality' && (!quality || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(quality.assetId) || quality.analysisProfile !== 'default-v1' || quality.analyzerVersion !== QUALITY_ANALYZER_VERSION)) throw new Error('Kalite analizi görevi girdisi geçersiz.');
+    if (type !== 'model-quality' && quality) throw new Error('Kalite analizi girdisi bu görev türünde kullanılamaz.');
+    const input = { project: structuredClone(project), ...(quality ?? {}) };
+    const sameInput = JSON.stringify(input);
+    const duplicate = [...this.jobs.values()].find((job) => (job.status === 'queued' || job.status === 'running') && job.type === type && job.projectScopeId === projectScopeId && JSON.stringify(job.input) === sameInput);
     if (duplicate) return duplicate;
     if (this.queue.pendingCount + this.queue.activeCount >= 100) throw new Error('Görev kuyruğu dolu; önce bekleyen görevleri tamamlayın veya iptal edin.');
     const timestamp = now();
-    const label = type === 'geometry-generation' ? 'Geometri üretimi' : 'Doku oluşturma';
-    const job: JobRecord = { id: randomUUID(), type, name: `${label} · ${project.metadata.name}`.slice(0, 160), status: 'queued', progress: 0, progressMessage: 'Kuyrukta', createdAt: timestamp, updatedAt: timestamp, projectId: project.projectId, projectScopeId, input: { project: structuredClone(project) }, cancelRequested: false };
+    const label = type === 'geometry-generation' ? 'Geometri üretimi' : type === 'texture-generation' ? 'Doku oluşturma' : 'Model kalite analizi';
+    const job: JobRecord = { id: randomUUID(), type, name: `${label} · ${project.metadata.name}`.slice(0, 160), status: 'queued', progress: 0, progressMessage: 'Kuyrukta', createdAt: timestamp, updatedAt: timestamp, projectId: project.projectId, projectScopeId, input, cancelRequested: false };
     try { this.commit(job); } catch { throw new Error('Görev geçmişine güvenli biçimde yazılamadı.'); }
     this.queue.enqueue(job.id);
     this.runnableScopes.add(projectScopeId);
@@ -91,8 +95,8 @@ export class JobManager {
     if (existing.projectScopeId !== projectScopeId || existing.projectId !== project.projectId) throw new Error('Görev yalnızca ilişkili proje oturumuyla yeniden denenebilir.');
     if (this.queue.pendingCount + this.queue.activeCount >= 100) throw new Error('Görev kuyruğu dolu; önce bekleyen görevleri tamamlayın veya iptal edin.');
     const timestamp = now();
-    const label = existing.type === 'geometry-generation' ? 'Geometri üretimi' : 'Doku oluşturma';
-    const retried: JobRecord = { ...existing, name: `${label} · ${project.metadata.name}`.slice(0, 160), status: 'queued', progress: 0, progressMessage: 'Yeniden kuyruğa alındı', updatedAt: timestamp, projectId: project.projectId, projectScopeId, input: { project: structuredClone(project) }, result: undefined, error: undefined, cancelRequested: false, workerId: undefined, startedAt: undefined, completedAt: undefined };
+    const label = existing.type === 'geometry-generation' ? 'Geometri üretimi' : existing.type === 'texture-generation' ? 'Doku oluşturma' : 'Model kalite analizi';
+    const retried: JobRecord = { ...existing, name: `${label} · ${project.metadata.name}`.slice(0, 160), status: 'queued', progress: 0, progressMessage: 'Yeniden kuyruğa alındı', updatedAt: timestamp, projectId: project.projectId, projectScopeId, input: { ...existing.input, project: structuredClone(project) }, result: undefined, error: undefined, cancelRequested: false, workerId: undefined, startedAt: undefined, completedAt: undefined };
     try { this.commit(retried); } catch { throw new Error('Görev geçmişine güvenli biçimde yazılamadı.'); }
     this.queue.enqueue(id);
     this.runnableScopes.add(projectScopeId);

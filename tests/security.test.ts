@@ -81,11 +81,12 @@ describe('Electron security boundaries', () => {
   });
 
   it('allows only the application renderer URL', () => {
-    expect(isAllowedRendererUrl('http://localhost:5173/', true, 'C:/app/index.html')).toBe(true);
+    expect(isAllowedRendererUrl('http://127.0.0.1:5173/', true, 'C:/app/index.html')).toBe(true);
+    expect(isAllowedRendererUrl('http://localhost:5173/', true, 'C:/app/index.html')).toBe(false);
     expect(isAllowedRendererUrl('http://localhost:5174/', true, 'C:/app/index.html')).toBe(false);
     expect(isAllowedRendererUrl('https://evil.example/', true, 'C:/app/index.html')).toBe(false);
-    expect(isTrustedIpcSender('http://localhost:5173/', true, true, 'C:/app/index.html')).toBe(true);
-    expect(isTrustedIpcSender('http://localhost:5173/', false, true, 'C:/app/index.html')).toBe(false);
+    expect(isTrustedIpcSender('http://127.0.0.1:5173/', true, true, 'C:/app/index.html')).toBe(true);
+    expect(isTrustedIpcSender('http://127.0.0.1:5173/', false, true, 'C:/app/index.html')).toBe(false);
     expect(isTrustedIpcSender('https://evil.example/', true, true, 'C:/app/index.html')).toBe(false);
   });
 

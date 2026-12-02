@@ -13,11 +13,18 @@ import { JobExecutor, type JobContext } from './job-executor';
 import { FileJobRepository } from './job-repository';
 import { WorkerManager } from './worker-manager';
 import { validateJobId, validateJobRequest } from './job-validation';
-import { validateJobResult } from './job-result-validation';
+import { validateJobResult, validateQualityJobResult } from './job-result-validation';
 import { acquireSingleInstance } from './single-instance';
 import { createJobResultIpcHandler, createScopedJobCreateIpcHandler, createScopedJobRetryIpcHandler, createSessionProjectPayloadHandler } from './project-session';
+import { createQualityAssetsIpcHandler, createQualityJobIpcHandler, createQualityRetryIpcHandler } from './quality-session';
+import { listQualityAssets, resolveQualityAsset } from './quality-assets';
+import { captureQualitySource, verifyQualitySourceUnchanged } from './quality-source';
+import { runQualityAnalysisWorker } from './quality-worker-runner';
+import { QUALITY_ANALYZER_VERSION, QUALITY_LIMITS } from './quality-analysis';
 import { ProjectOwnershipRepository } from './project-ownership';
 import { registerSecureIpcHandler } from './secure-ipc';
+import { buildContentSecurityPolicy } from './content-security-policy';
+import { createRendererCloseGuard } from './renderer-close';
 
 
 type ProjectPayload = Project;
@@ -38,6 +45,8 @@ let activeProjectScopeId: string | null = null;
 let allowWindowClose = false;
 let mainWindow: BrowserWindow | null = null;
 let jobManager: JobManager | null = null;
+let rendererReady = false;
+let closeGuard: ReturnType<typeof createRendererCloseGuard> | null = null;
 const workerManager = new WorkerManager();
 const glbExtensions = new Set(['.glb']);
 const exportExtensions = new Set(['.glb', '.obj']);
@@ -49,13 +58,28 @@ const hasSingleInstanceLock = singleInstance.locked;
 function createWindow() {
   const window = new BrowserWindow({ width: 1440, height: 920, minWidth: 1100, minHeight: 700, backgroundColor: '#10131a', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, allowRunningInsecureContent: false } });
   mainWindow = window;
-  window.on('closed', () => { if (mainWindow === window) { mainWindow = null; activeProjectPath = null; activeProjectId = null; activeProjectScopeId = null; } });
-  window.on('close', (event) => { if (allowWindowClose) { allowWindowClose = false; return; } event.preventDefault(); window.webContents.send('app:request-close'); });
+  rendererReady = false;
+  closeGuard = createRendererCloseGuard({
+    rendererReady: () => rendererReady,
+    requestRendererClose: () => { if (!window.isDestroyed()) window.webContents.send('app:request-close'); },
+    confirmUnresponsiveClose: async () => {
+      if (window.isDestroyed()) return false;
+      const result = await dialog.showMessageBox(window, { type: 'warning', title: 'Arayüz yanıt vermiyor', message: 'Arayüz kapanış isteğine yanıt vermedi. Kaydedilmemiş değişiklikler kaybolabilir.', buttons: ['Yine de kapat', 'Uygulamaya dön'], defaultId: 1, cancelId: 1, noLink: true });
+      return result.response === 0;
+    },
+    closeWindow: () => { if (window.isDestroyed()) return; allowWindowClose = true; window.close(); },
+    timeoutMs: 5_000,
+  });
+  window.on('closed', () => { closeGuard?.dispose(); if (mainWindow === window) { mainWindow = null; closeGuard = null; rendererReady = false; activeProjectPath = null; activeProjectId = null; activeProjectScopeId = null; } });
+  window.on('close', (event) => { if (allowWindowClose) { allowWindowClose = false; return; } event.preventDefault(); closeGuard?.request(); });
   const isAllowedUrl = (candidate: string) => isAllowedRendererUrl(candidate, isDev, path.join(__dirname, '../dist/index.html'));
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => { if (!isAllowedUrl(url)) event.preventDefault(); });
   window.webContents.on('will-attach-webview', (event) => event.preventDefault());
-  if (isDev) void window.loadURL('http://localhost:5173'); else void window.loadFile(path.join(__dirname, '../dist/index.html'));
+  window.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedUrl, isMainFrame) => { if (isMainFrame) console.error(`[RENDERER:LOAD] Yükleme başarısız (${errorCode}: ${errorDescription}).`); });
+  window.webContents.on('render-process-gone', (_event, details) => console.error(`[RENDERER:CRASH] Renderer sonlandı (${details.reason}, code=${details.exitCode}).`));
+  const load = isDev ? window.loadURL('http://127.0.0.1:5173') : window.loadFile(path.join(__dirname, '../dist/index.html'));
+  void load.catch((error: unknown) => console.error(`[RENDERER:LOAD] Başlatılamadı (${error instanceof Error ? error.name : 'UNKNOWN'}).`));
   singleInstance.windowCreated();
 }
 
@@ -64,9 +88,7 @@ function assertTrustedSender(event: IpcMainInvokeEvent): void {
   if (!frame || !isTrustedIpcSender(frame.url, frame === event.sender.mainFrame, isDev, path.join(__dirname, '../dist/index.html'))) throw new Error('Yetkisiz uygulama isteği.');
 }
 
-const csp = isDev
-  ? "default-src 'self' file: data: blob:; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; connect-src 'self' http://localhost:5173 ws://localhost:5173; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
-  : "default-src 'self' file: data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+const csp = buildContentSecurityPolicy(isDev);
 function installCsp(): void { session.defaultSession.webRequest.onHeadersReceived((details, callback) => { const headers = Object.fromEntries(Object.entries(details.responseHeaders ?? {}).filter(([name]) => name.toLowerCase() !== 'content-security-policy')); callback({ responseHeaders: { ...headers, 'Content-Security-Policy': [csp] } }); }); }
 
 function handle(channel: string, callback: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown): void {
@@ -109,6 +131,7 @@ function requireGeneratedOutput(directory: string, glbPath: string): { output: s
   return { output, glbPath: glb };
 }
 function validatedJobResult(job: JobRecord, value: unknown): unknown {
+  if (job.type === 'model-quality') return validateQualityJobResult(job, value);
   const validated = validateJobResult(job.type, job.input.project, value);
   if (job.type === 'geometry-generation' && isRecord(validated) && Array.isArray(validated.results)) {
     for (const generation of validated.results) {
@@ -120,6 +143,23 @@ function validatedJobResult(job: JobRecord, value: unknown): unknown {
     assertContainedFile(ensureControlledDirectory(generatedRoot), validated.texture.texturePath as string, new Set(['.png']), 'Görev dokusu');
   }
   return validated;
+}
+function validatedQualityJobs(projectScopeId: string): JobRecord[] {
+  const valid: JobRecord[] = [];
+  for (const job of jobManager?.list(projectScopeId) ?? []) {
+    if (job.type !== 'geometry-generation' || job.status !== 'completed' || job.result === undefined) continue;
+    try { validatedJobResult(job, job.result); valid.push(job); } catch { /* invalid/stale outputs are unavailable for QC */ }
+  }
+  return valid;
+}
+function resolveAuthorizedQualityAsset(assetId: string, projectScopeId: string): { path: string; project: Project } | undefined {
+  const asset = resolveQualityAsset(validatedQualityJobs(projectScopeId), projectScopeId, assetId);
+  if (!asset) return undefined;
+  const safePath = requireGeneratedGlb(asset.path);
+  return { path: safePath, project: asset.project };
+}
+function listAuthorizedQualityAssets(projectScopeId: string) {
+  return listQualityAssets(validatedQualityJobs(projectScopeId), projectScopeId);
 }
 function publishScopedJobs(): void {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('jobs:updated', (jobManager?.list(activeProjectScopeId ?? '') ?? []).map(toJobSummary));
@@ -360,6 +400,33 @@ if (hasSingleInstanceLock) app.whenReady().then(() => {
       const project = requireProjectSources(requireProject(job.input.project));
       return { texture: await generateTexture(project, context) };
     },
+    'model-quality': async (job, context) => {
+      const scope = job.projectScopeId;
+      const assetId = job.input.assetId;
+      if (!scope || !assetId || job.input.analyzerVersion !== QUALITY_ANALYZER_VERSION || job.input.analysisProfile !== 'default-v1') throw new Error('QUALITY_JOB_INPUT_INVALID');
+      const asset = resolveAuthorizedQualityAsset(assetId, scope);
+      if (!asset) throw new Error('QUALITY_ASSET_UNAVAILABLE');
+      const snapshot = await captureQualitySource(ensureControlledDirectory(generatedRoot), asset.path, context.signal);
+      context.progress(5, 'Model kaynağı doğrulandı; analiz worker başlatılıyor');
+      let lastProgress = 5;
+      const report = await runQualityAnalysisWorker({
+        workerScript: path.join(__dirname, 'quality-worker.js'),
+        jobId: job.id,
+        bytes: snapshot.bytes,
+        context: { analysisId: randomUUID(), projectScopeId: scope, assetId, analysisProfile: job.input.analysisProfile },
+        signal: context.signal,
+        onProgress: (progress, message) => { if (progress >= lastProgress + 5 || progress === 100) { lastProgress = progress; context.progress(progress, message); } },
+        onWorker: context.worker,
+        timeoutMs: QUALITY_LIMITS.totalMs + 5_000,
+      });
+      if (report.status === 'cancelled' || context.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (report.status !== 'completed') throw new Error('QUALITY_ANALYSIS_FAILED');
+      const currentAsset = resolveAuthorizedQualityAsset(assetId, scope);
+      if (!currentAsset || currentAsset.path !== snapshot.path) throw new Error('SOURCE_CHANGED_DURING_ANALYSIS');
+      const currentHash = await verifyQualitySourceUnchanged(ensureControlledDirectory(generatedRoot), snapshot, context.signal);
+      if (currentHash !== report.sourceHash) throw new Error('SOURCE_CHANGED_DURING_ANALYSIS');
+      return validateQualityJobResult(job, report, true);
+    },
   });
   let jobRepository: FileJobRepository;
   let projectOwnership: ProjectOwnershipRepository;
@@ -382,6 +449,9 @@ if (hasSingleInstanceLock) app.whenReady().then(() => {
   handle('engine:texture-status', (_event, ...args) => { noArgs(args); return textureStatus(); });
   handle('jobs:list', (_event, ...args) => { noArgs(args); return (activeProjectScopeId ? jobManager?.list(activeProjectScopeId) ?? [] : []).map(toJobSummary); });
   handle('jobs:result', createJobResultIpcHandler(() => jobManager!, () => activeProjectScopeId, validatedJobResult));
+  handle('quality:assets', createQualityAssetsIpcHandler(() => activeProjectScopeId, listAuthorizedQualityAssets));
+  handle('quality:create', createQualityJobIpcHandler(() => activeProjectScopeId, resolveAuthorizedQualityAsset, (project, projectScopeId, request) => toJobSummary(jobManager!.create('model-quality', project, projectScopeId, request))));
+  handle('quality:retry', createQualityRetryIpcHandler(() => activeProjectScopeId, (id) => jobManager?.get(id), resolveAuthorizedQualityAsset, (id, project, projectScopeId) => toJobSummary(jobManager!.retry(id, project, projectScopeId))));
   handle('jobs:create', createScopedJobCreateIpcHandler(() => activeProjectId, () => activeProjectScopeId, validateJobRequest, (type, payload, projectScopeId) => {
     const project = requireProjectSources(payload);
     if (type === 'geometry-generation' && !hunyuanStatus().ready) throw new Error(hunyuanStatus().message);
@@ -450,7 +520,9 @@ if (hasSingleInstanceLock) app.whenReady().then(() => {
   });
   handle('project:recent', (_event, ...args) => { noArgs(args); return listRecentProjects(app.getPath('userData'), app.getVersion()); });
   handle('project:close', (_event, ...args) => { noArgs(args); activeProjectPath = null; activeProjectId = null; activeProjectScopeId = null; publishScopedJobs(); });
-  handle('app:approve-window-close', (_event, ...args) => { noArgs(args); if (!mainWindow) return; allowWindowClose = true; mainWindow.close(); });
+  handle('app:renderer-ready', (_event, ...args) => { noArgs(args); rendererReady = true; });
+  handle('app:close-request-ack', (_event, ...args) => { noArgs(args); closeGuard?.acknowledge(); });
+  handle('app:approve-window-close', (_event, ...args) => { noArgs(args); closeGuard?.approve(); });
   handle('project:export', (_event, payload) => exportGeneratedModel(requireProject(payload)));
   handle('library:add', (_event, payload) => addToLibrary(requireProject(payload)));
   handle('library:list', (_event, ...args) => { noArgs(args); return listLibrary(); });

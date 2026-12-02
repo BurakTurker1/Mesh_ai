@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { Project } from '../src/types';
 import type { JobSummary, JobType } from '../src/job-types';
+import { QUALITY_ANALYZER_VERSION } from '../src/quality-types';
 
 
 const meshApi = {
@@ -9,7 +10,10 @@ const meshApi = {
   textureStatus: () => ipcRenderer.invoke('engine:texture-status'),
   jobs: () => ipcRenderer.invoke('jobs:list') as Promise<JobSummary[]>,
   jobResult: (id: string) => ipcRenderer.invoke('jobs:result', id) as Promise<unknown>,
-  createJob: (type: JobType, project: Project) => ipcRenderer.invoke('jobs:create', type, project) as Promise<JobSummary>,
+  createJob: (type: Exclude<JobType, 'model-quality'>, project: Project) => ipcRenderer.invoke('jobs:create', type, project) as Promise<JobSummary>,
+  qualityAssets: () => ipcRenderer.invoke('quality:assets'),
+  createQualityJob: (assetId: string, analysisProfile: 'default-v1' = 'default-v1', analyzerVersion = QUALITY_ANALYZER_VERSION) => ipcRenderer.invoke('quality:create', { assetId, analysisProfile, analyzerVersion }) as Promise<JobSummary>,
+  retryQualityJob: (id: string) => ipcRenderer.invoke('quality:retry', id) as Promise<JobSummary>,
   cancelJob: (id: string) => ipcRenderer.invoke('jobs:cancel', id) as Promise<JobSummary[]>,
   retryJob: (id: string, project: Project) => ipcRenderer.invoke('jobs:retry', id, project) as Promise<JobSummary>,
   resumeJobs: () => ipcRenderer.invoke('jobs:resume') as Promise<JobSummary[]>,
@@ -28,8 +32,9 @@ const meshApi = {
   recentProjects: () => ipcRenderer.invoke('project:recent'),
   closeProject: () => ipcRenderer.invoke('project:close'),
   approveWindowClose: () => ipcRenderer.invoke('app:approve-window-close'),
+  rendererReady: () => ipcRenderer.invoke('app:renderer-ready') as Promise<void>,
   onRequestClose: (callback: () => void) => {
-    const listener = () => callback();
+    const listener = () => { void ipcRenderer.invoke('app:close-request-ack').catch(() => undefined); callback(); };
     ipcRenderer.on('app:request-close', listener);
     return () => ipcRenderer.removeListener('app:request-close', listener);
   },

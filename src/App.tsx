@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { EngineStatus, LibraryAsset, OpenedProject, Project, RecentProject, TextureStatus } from "./types";
 import type { JobSummary } from "./job-types";
+import type { QualityAnalysis, QualityAssetRef, QualityFinding, QualityMetric } from "./quality-types";
+import { QUALITY_ANALYZER_VERSION } from "./quality-types";
+import { selectQualityReportForAsset } from "./quality-report-selection";
 import { Viewport } from "./Viewport";
 import { createProjectDocument, hasUnsavedChanges, projectSnapshot } from "./project-core";
 
@@ -20,14 +23,18 @@ export function App() {
   const [showUnsaved, setShowUnsaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const dirty = hasProject && hasUnsavedChanges(proje, savedSnapshot);
+  useEffect(() => { void window.meshApi.rendererReady().catch(() => undefined); }, []);
   const [motor, setMotor] = useState<EngineStatus | null>(null);
   const [dokuMotoru, setDokuMotoru] = useState<TextureStatus | null>(null);
-  const [sayfa, setSayfa] = useState<"Oluştur" | "Kütüphane" | "İşler">(
+  const [sayfa, setSayfa] = useState<"Oluştur" | "Kütüphane" | "İşler" | "Kalite Kontrolü">(
     "Oluştur",
   );
   const [not, setNot] = useState("Yerel-öncelikli mod aktif.");
   const [kutuphane, setKutuphane] = useState<LibraryAsset[]>([]);
   const [jobs, setJobs] = useState<JobSummary[]>([]);
+  const [qualityAssets, setQualityAssets] = useState<QualityAssetRef[]>([]);
+  const [qualityReports, setQualityReports] = useState<Record<string, Omit<QualityAnalysis, "projectScopeId">>>({});
+  const [selectedQualityAssetId, setSelectedQualityAssetId] = useState("");
   const appliedJobs = useRef(new Set<string>());
   const requestedJobResults = useRef(new Set<string>());
   const activeProjectId = useRef(proje.projectId);
@@ -60,6 +67,10 @@ export function App() {
             setProje((current) => current.projectId === job.projectId && current.generation ? { ...current, generation: { ...current.generation, texture: result.texture }, edits: [...current.edits, `v${current.edits.length + 1} Doku görevi sonucu`] } : current);
             setNot("Doku görevi tamamlandı.");
             appliedJobs.current.add(job.id);
+          } else if (job.type === "model-quality") {
+            setQualityReports((current) => ({ ...current, [job.id]: value as Omit<QualityAnalysis, "projectScopeId"> }));
+            setNot("Model kalite analizi tamamlandı.");
+            appliedJobs.current.add(job.id);
           }
         }).catch(() => { requestedJobResults.current.delete(job.id); setNot("Tamamlanan görev sonucu yüklenemedi."); });
       }
@@ -68,6 +79,15 @@ export function App() {
     void window.meshApi.jobs().then(applyJobs).catch(() => setNot("Görev geçmişi okunamadı."));
     return unsubscribe;
   }, [proje.projectId, projectPath]);
+  useEffect(() => {
+    setQualityReports({}); setSelectedQualityAssetId("");
+    if (!hasProject) { setQualityAssets([]); return; }
+    void window.meshApi.qualityAssets().then((assets) => { setQualityAssets(assets); setSelectedQualityAssetId((current) => assets.some((asset) => asset.assetId === current) ? current : assets[0]?.assetId ?? ""); }).catch(() => { setQualityAssets([]); setNot("Bu proje için analiz edilebilir modeller yüklenemedi."); });
+  }, [projectPath, proje.projectId, hasProject]);
+  useEffect(() => {
+    if (!hasProject) return;
+    void window.meshApi.qualityAssets().then((assets) => { setQualityAssets(assets); setSelectedQualityAssetId((current) => assets.some((asset) => asset.assetId === current) ? current : assets[0]?.assetId ?? ""); }).catch(() => undefined);
+  }, [jobs, hasProject]);
   useEffect(() => window.meshApi.onRequestClose(() => {
     if (dirty) { setPendingAction({ type: "quit" }); setShowUnsaved(true); }
     else void window.meshApi.approveWindowClose();
@@ -208,7 +228,7 @@ export function App() {
           </div>
         </div>
         <nav>
-          {(["Oluştur", "Kütüphane", "İşler"] as const).map((x) => (
+          {(["Oluştur", "Kütüphane", "İşler", "Kalite Kontrolü"] as const).map((x) => (
             <button
               key={x}
               className={sayfa === x ? "selected" : ""}
@@ -244,7 +264,9 @@ export function App() {
             {recents.length ? recents.map((recent) => <div className="recent-project" key={recent.id}><button disabled={busy || recent.status !== "ready"} onClick={() => void requestAction({ type: "recent", id: recent.id })}><b>{recent.name}</b><small>{recent.path}</small></button><span className={recent.status === "ready" ? "ready" : "broken"}>{recent.status === "ready" ? "Hazır" : recent.status === "missing" ? "Eksik" : "Bozuk"}</span></div>) : <p className="muted">Henüz açılan proje yok.</p>}
           </details>
         </section>
-        {sayfa === "İşler" ? <JobsPanel jobs={jobs} project={proje} onRefresh={async () => setJobs(await window.meshApi.jobs())} onCancel={async (id) => setJobs(await window.meshApi.cancelJob(id))} onRetry={async (id) => { const retried = await window.meshApi.retryJob(id, proje); setJobs((items) => items.map((item) => item.id === id ? retried : item)); }} onResume={async () => setJobs(await window.meshApi.resumeJobs())} onError={(message) => setNot(message)} /> : !hasProject ? <section className="project-empty"><span className="eyebrow">PROJE YÖNETİMİ</span><h2>Açık proje yok</h2><p>Yeni bir proje oluşturun veya var olan bir `.my3d` dosyasını açın.</p><div><button className="primary" onClick={() => { setNewProjectName("Yeni Proje"); setShowNewProject(true); }}>Yeni Proje</button><button onClick={() => void requestAction({ type: "open" })}>Proje Aç</button></div></section> : sayfa === "Oluştur" ? (
+        {sayfa === "İşler" ? <JobsPanel jobs={jobs} project={proje} onRefresh={async () => setJobs(await window.meshApi.jobs())} onCancel={async (id) => setJobs(await window.meshApi.cancelJob(id))} onRetry={async (id) => { const job = jobs.find((item) => item.id === id); const retried = job?.type === "model-quality" ? await window.meshApi.retryQualityJob(id) : await window.meshApi.retryJob(id, proje); setJobs((items) => items.map((item) => item.id === id ? retried : item)); }} onResume={async () => setJobs(await window.meshApi.resumeJobs())} onError={(message) => setNot(message)} /> : !hasProject ? <section className="project-empty"><span className="eyebrow">PROJE YÖNETİMİ</span><h2>Açık proje yok</h2><p>Yeni bir proje oluşturun veya var olan bir `.my3d` dosyasını açın.</p><div><button className="primary" onClick={() => { setNewProjectName("Yeni Proje"); setShowNewProject(true); }}>Yeni Proje</button><button onClick={() => void requestAction({ type: "open" })}>Proje Aç</button></div></section> : sayfa === "Kalite Kontrolü" ? (
+          <QualityControlPanel assets={qualityAssets} jobs={jobs} reports={qualityReports} selectedAssetId={selectedQualityAssetId} onSelectAsset={setSelectedQualityAssetId} onAnalyze={async () => { const job = await window.meshApi.createQualityJob(selectedQualityAssetId, "default-v1", QUALITY_ANALYZER_VERSION); setJobs((items) => [job, ...items.filter((item) => item.id !== job.id)]); setNot("Kalite analizi kuyruğa eklendi."); }} onRetry={async (id) => { const job = await window.meshApi.retryQualityJob(id); setJobs((items) => items.map((item) => item.id === id ? job : item)); }} onCancel={async (id) => setJobs(await window.meshApi.cancelJob(id))} onError={setNot} />
+        ) : sayfa === "Oluştur" ? (
           <Olustur
             proje={proje}
             motor={motor}
@@ -271,11 +293,57 @@ export function App() {
   );
 }
 
+function formatMetric(metric?: QualityMetric): string {
+  if (!metric || metric.state === 'unsupported') return 'Desteklenmiyor';
+  if (metric.state === 'not_applicable') return 'Uygulanamaz';
+  if (metric.state === 'failed') return 'Hesaplanamadı';
+  if (metric.value === null) return 'Veri yok';
+  return Array.isArray(metric.value) ? metric.value.map((value) => value.toLocaleString('tr-TR', { maximumFractionDigits: 4 })).join(' × ') : metric.value.toLocaleString('tr-TR');
+}
+
+function QualityControlPanel({ assets, jobs, reports, selectedAssetId, onSelectAsset, onAnalyze, onRetry, onCancel, onError }: { assets: QualityAssetRef[]; jobs: JobSummary[]; reports: Record<string, Omit<QualityAnalysis, 'projectScopeId'>>; selectedAssetId: string; onSelectAsset(id: string): void; onAnalyze(): Promise<void>; onRetry(id: string): Promise<void>; onCancel(id: string): Promise<void>; onError(message: string): void }) {
+  const [severityFilter, setSeverityFilter] = useState<'all' | QualityFinding['severity']>('all');
+  const qualityJobs = jobs.filter((job) => job.type === 'model-quality');
+  const active = qualityJobs.find((job) => job.status === 'queued' || job.status === 'running');
+  const report = selectQualityReportForAsset(qualityJobs, reports, selectedAssetId);
+  const run = async (action: () => Promise<void>) => { try { await action(); } catch (error) { onError(error instanceof Error ? error.message : 'Kalite kontrolü tamamlanamadı.'); } };
+  const stats = report?.modelStatistics;
+  const findings = report?.findings.filter((finding) => severityFilter === 'all' || finding.severity === severityFilter) ?? [];
+  const metric = (key: string) => formatMetric(stats?.[key]);
+  const findingCount = (code: string) => report?.findings.find((finding) => finding.code === code)?.affectedElementCount.toLocaleString('tr-TR') ?? '0';
+  const labels: Record<QualityFinding['severity'], string> = { critical: 'Kritik', error: 'Hata', warning: 'Uyarı', info: 'Bilgi' };
+  return <section className="quality-control">
+    <div className="panel quality-intro"><div><span className="eyebrow">M04 · GLB KALİTE ANALİZİ</span><h2>Model kalite kontrolü</h2><p>Analiz kaynak modeli değiştirmez. Puan bir kalite özeti olup üretim veya 3B baskı uygunluğu garantisi değildir.</p></div><div className="quality-start"><label>Bu projedeki analiz edilebilir model<select value={selectedAssetId} onChange={(event) => onSelectAsset(event.target.value)} disabled={!assets.length || !!active}><option value="">Model seçin</option>{assets.map((asset) => <option key={asset.assetId} value={asset.assetId}>{asset.name} · {new Date(asset.createdAt).toLocaleDateString('tr-TR')}</option>)}</select></label><button className="primary" disabled={!selectedAssetId || !!active} onClick={() => void run(onAnalyze)}>{active ? active.status === 'running' ? 'Analiz sürüyor…' : 'Kuyrukta…' : 'Analiz başlat'}</button></div></div>
+    {!assets.length && <div className="card"><h3>Bu projede analiz edilebilir model yok</h3><p>Şu an yalnızca bu proje kapsamındaki tamamlanmış geometri görevlerinin GLB çıktıları analiz edilebilir. Harici içe aktarma ve bağımsız kütüphane asset analizi henüz bağlı değil.</p></div>}
+    {active && <div className="card quality-running"><div><span className={`job-status status-${active.status}`}>{active.status === 'running' ? 'Çalışıyor' : 'Kuyrukta'}</span><h3>{active.name}</h3><p>{active.progressMessage ?? 'Analiz hazırlanıyor'} · %{active.progress}</p></div><div className="quality-actions"><div className="job-progress"><span style={{ width: `${active.progress}%` }} /></div><button onClick={() => void run(() => onCancel(active.id))}>İptal et</button></div></div>}
+    {report && <>
+      <div className="quality-overview">
+        <article className="stat"><span>GENEL PUAN</span><b>{report.summary.overallScore === null ? '—' : `${report.summary.overallScore}/100`}</b></article>
+        <article className="stat"><span>RAPOR KAPSAMI</span><b>{report.summary.completeness === 'complete' ? 'Tam' : 'Kısmi'} · %{report.summary.scoreCoveragePercent}</b></article>
+        <article className="stat"><span>TOPLAM BULGU TÜRÜ</span><b>{report.findings.length}</b></article>
+        <article className="stat"><span>ANALİZ DURUMU</span><b>{report.status === 'completed' ? 'Tamamlandı' : report.status === 'cancelled' ? 'İptal edildi' : 'Analiz başarısız'}</b></article>
+      </div>
+      {report.status !== 'completed' && <div className="notice">Analiz raporu tamamlanmadı; puan sonuç olarak değerlendirilmemelidir.</div>}
+      <div className="quality-severity-counts">{(['critical', 'error', 'warning', 'info'] as const).map((severity) => <span className={`severity severity-${severity}`} key={severity}>{labels[severity]} <b>{report.summary.severityCounts[severity]}</b></span>)}</div>
+      <section className="panel"><div className="panel-head"><h3>Geometri ve topoloji</h3><span className="muted">Koordinat: GLB birimi</span></div><div className="quality-metrics">
+        {[['Vertex', 'vertexCount'], ['Edge', 'edgeCount'], ['Face', 'faceCount'], ['Triangle', 'triangleCount'], ['Sınır kenarı', 'boundaryEdgeCount'], ['Non-manifold kenar', 'nonManifoldEdgeCount'], ['Bağlı bileşen', 'connectedComponentCount'], ['Degenerate yüzey', 'degenerateFaceCount'], ['Yinelenen vertex', 'duplicateVertexCount'], ['Yinelenen yüzey', 'duplicateFaceCount'], ['Bounds min', 'boundingBoxMin'], ['Bounds max', 'boundingBoxMax'], ['Boyutlar', 'dimensions']].map(([label, key]) => <div className="quality-metric" key={key}><span>{label}</span><b>{metric(key)}</b></div>)}
+      </div></section>
+      <section className="panel"><h3>Normaller, UV, material ve texture</h3><div className="quality-metrics">
+        {[['Eksik normal', 'missingNormalCount'], ['Bozuk normal', 'invalidNormalCount'], ['Sıfır uzunluklu normal', findingCount('NORMAL_ZERO_LENGTH')], ['Normalize edilmemiş normal', findingCount('NORMAL_NOT_NORMALIZED')], ['UV içeren primitive', 'uvPrimitiveCount'], ['Geçersiz UV koordinatı', 'uvInvalidCoordinateCount'], ['Material', 'materialCount'], ['Texture referansı', 'textureReferenceCount'], ['Eksik/geçersiz texture', 'missingTextureCount']].map(([label, value]) => <div className="quality-metric" key={label}><span>{label}</span><b>{stats?.[value] ? metric(value) : value}</b></div>)}
+      </div><p className="muted">Harici texture dosyaları okunmaz; gömülü texture byte imzası doğrulanır, görüntü raster’ı çözülmez.</p></section>
+      <section className="panel"><div className="panel-head"><h3>Bulgular</h3><label className="quality-filter">Önem<select value={severityFilter} onChange={(event) => setSeverityFilter(event.target.value as typeof severityFilter)}><option value="all">Tümü</option><option value="critical">Kritik</option><option value="error">Hata</option><option value="warning">Uyarı</option><option value="info">Bilgi</option></select></label></div>{!findings.length ? <p className="muted">Bu filtrede bulgu yok.</p> : <div className="quality-findings">{findings.map((finding, index) => <article className="quality-finding" key={`${finding.code}-${index}`}><div className="finding-heading"><span className={`severity severity-${finding.severity}`}>{labels[finding.severity]}</span><span className="badge">{finding.category}</span><b>{finding.title}</b><small>{finding.affectedElementCount.toLocaleString('tr-TR')} öğe</small></div><p>{finding.description}</p><small>Öneri: {finding.suggestedAction}</small></article>)}</div>}</section>
+    </>}
+    {!report && qualityJobs.length > 0 && <div className="card"><h3>Henüz tamamlanmış rapor yok</h3><p>{qualityJobs.length} kalite görevi bu proje kapsamında kayıtlı.</p></div>}
+    {qualityJobs.filter((job) => ['failed', 'cancelled'].includes(job.status)).map((job) => <div className="quality-history" key={job.id}><span className={`job-status status-${job.status}`}>{job.status === 'failed' ? 'Başarısız' : 'İptal edildi'}</span><span>{job.name} · {job.error?.message}</span><button onClick={() => void run(() => onRetry(job.id))}>Yeniden dene</button></div>)}
+    <p className="muted">Model yüzeylerini viewport üzerinde vurgulama bu sürümde sunulmuyor; rapordaki örnek kimlikler renderer geometrisiyle doğrulanmış seçim eşlemesi değildir.</p>
+  </section>;
+}
+
 function JobsPanel({ jobs, project, onRefresh, onCancel, onRetry, onResume, onError }: { jobs: JobSummary[]; project: Project; onRefresh(): Promise<void>; onCancel(id: string): Promise<void>; onRetry(id: string): Promise<void>; onResume(): Promise<void>; onError(message: string): void }) {
   const labels: Record<JobSummary["status"], string> = { queued: "Kuyrukta", running: "Çalışıyor", completed: "Tamamlandı", failed: "Başarısız", cancelled: "İptal edildi" };
   const run = async (action: () => Promise<void>) => { try { await action(); } catch (error) { onError(error instanceof Error ? error.message : "Görev işlemi tamamlanamadı."); } };
   return <section className="jobs-panel">
-    <div className="jobs-heading"><div><h2>Görev yöneticisi</h2><p>Görev geçmişi bu cihazda saklanır. Aynı anda bir Python worker çalıştırılır.</p></div><div><button onClick={() => void run(onResume)}>Bekleyen kuyruğu başlat</button><button onClick={() => void run(onRefresh)}>Yenile</button></div></div>
+    <div className="jobs-heading"><div><h2>Görev yöneticisi</h2><p>Görev geçmişi bu cihazda saklanır. Kuyruk aynı anda tek görev çalıştırır.</p></div><div><button onClick={() => void run(onResume)}>Bekleyen kuyruğu başlat</button><button onClick={() => void run(onRefresh)}>Yenile</button></div></div>
     {!jobs.length ? <div className="card"><h3>Henüz görev yok</h3><p>Geometri üretimi veya onaylanmış model için doku oluşturma görevleri burada görünür.</p></div> : <div className="job-list">{jobs.map((job) => {
       const active = job.status === "queued" || job.status === "running";
       const retryable = (job.status === "failed" || job.status === "cancelled") && job.projectId === project.projectId;

@@ -172,7 +172,7 @@ export function readFileOnce(filePath: string, maxBytes: number): Buffer {
 export function isAllowedRendererUrl(candidate: string, development: boolean, appFilePath: string): boolean {
   try {
     const url = new URL(candidate);
-    if (development) return url.protocol === 'http:' && url.hostname === 'localhost' && url.port === '5173';
+    if (development) return url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port === '5173';
     return url.protocol === 'file:' && path.resolve(fileURLToPath(url)) === path.resolve(appFilePath);
   } catch { return false; }
 }
