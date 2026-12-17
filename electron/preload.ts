@@ -1,17 +1,49 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { Project } from '../src/types';
+import type { JobSummary, JobType } from '../src/job-types';
+import { QUALITY_ANALYZER_VERSION } from '../src/quality-types';
 
-contextBridge.exposeInMainWorld('meshApi', {
+
+const meshApi = {
   hardware: () => ipcRenderer.invoke('hardware:inspect'),
   engineStatus: () => ipcRenderer.invoke('engine:status'),
   textureStatus: () => ipcRenderer.invoke('engine:texture-status'),
-  generateGeometry: (project: unknown) => ipcRenderer.invoke('engine:generate-geometry', project),
-  generateTexture: (project: unknown) => ipcRenderer.invoke('engine:generate-texture', project),
+  jobs: () => ipcRenderer.invoke('jobs:list') as Promise<JobSummary[]>,
+  jobResult: (id: string) => ipcRenderer.invoke('jobs:result', id) as Promise<unknown>,
+  createJob: (type: Exclude<JobType, 'model-quality'>, project: Project) => ipcRenderer.invoke('jobs:create', type, project) as Promise<JobSummary>,
+  qualityAssets: () => ipcRenderer.invoke('quality:assets'),
+  createQualityJob: (assetId: string, analysisProfile: 'default-v1' = 'default-v1', analyzerVersion = QUALITY_ANALYZER_VERSION) => ipcRenderer.invoke('quality:create', { assetId, analysisProfile, analyzerVersion }) as Promise<JobSummary>,
+  retryQualityJob: (id: string) => ipcRenderer.invoke('quality:retry', id) as Promise<JobSummary>,
+  cancelJob: (id: string) => ipcRenderer.invoke('jobs:cancel', id) as Promise<JobSummary[]>,
+  retryJob: (id: string, project: Project) => ipcRenderer.invoke('jobs:retry', id, project) as Promise<JobSummary>,
+  resumeJobs: () => ipcRenderer.invoke('jobs:resume') as Promise<JobSummary[]>,
+  onJobsUpdated: (callback: (jobs: JobSummary[]) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, jobs: JobSummary[]) => callback(jobs);
+    ipcRenderer.on('jobs:updated', listener);
+    return () => ipcRenderer.removeListener('jobs:updated', listener);
+  },
   chooseImages: () => ipcRenderer.invoke('images:choose'),
   chooseImageFolder: () => ipcRenderer.invoke('images:choose-folder'),
-  saveProject: (project: unknown) => ipcRenderer.invoke('project:save', project),
+  imagePreview: (filePath: string) => ipcRenderer.invoke('images:preview', filePath) as Promise<string>,
+  createProject: (name: string) => ipcRenderer.invoke('project:new', name),
+  saveProject: (project: Project) => ipcRenderer.invoke('project:save', project),
+  saveProjectAs: (project: Project) => ipcRenderer.invoke('project:save-as', project),
   openProject: () => ipcRenderer.invoke('project:open'),
-  exportProject: (project: unknown) => ipcRenderer.invoke('project:export', project),
-  libraryAdd: (project: unknown) => ipcRenderer.invoke('library:add', project),
+  openRecentProject: (id: string) => ipcRenderer.invoke('project:open-recent', id),
+  recentProjects: () => ipcRenderer.invoke('project:recent'),
+  closeProject: () => ipcRenderer.invoke('project:close'),
+  approveWindowClose: () => ipcRenderer.invoke('app:approve-window-close'),
+  rendererReady: () => ipcRenderer.invoke('app:renderer-ready') as Promise<void>,
+  onRequestClose: (callback: () => void) => {
+    const listener = () => { void ipcRenderer.invoke('app:close-request-ack').catch(() => undefined); callback(); };
+    ipcRenderer.on('app:request-close', listener);
+    return () => ipcRenderer.removeListener('app:request-close', listener);
+  },
+  exportProject: (project: Project) => ipcRenderer.invoke('project:export', project),
+  libraryAdd: (project: Project) => ipcRenderer.invoke('library:add', project),
   libraryList: () => ipcRenderer.invoke('library:list'),
   readModel: (filePath: string) => ipcRenderer.invoke('model:read', filePath),
-});
+  readProjectAsset: (assetId: string) => ipcRenderer.invoke('project:read-asset', assetId) as Promise<Uint8Array>,
+} satisfies Window['meshApi'];
+
+contextBridge.exposeInMainWorld('meshApi', meshApi);

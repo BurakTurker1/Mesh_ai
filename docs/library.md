@@ -1,3 +1,5 @@
-# Local asset library
+# Yerel varlık kütüphanesi
 
-Assets are stored as project containers and sidecar files on local disks. Library metadata will be indexed in SQLite in the next storage phase; meshes, textures, sources, exports, and checkpoints stay in the filesystem. This avoids database bloat and enables relocation and repair by scanning known library roots.
+Kütüphane modelleri ve dosya sistemi tabanlı metadata `library/` altında tutulur. Mevcut indeks `library/index.json` dosyasıdır; uygulama SQLite kullanmaz. Proje dosyaları `.my3d` ZIP kapsayıcılarıdır ve seçilen kaynak görselleri kopyalamak yerine dosya yollarına referans verir.
+
+Kütüphane indeksinin onarımı ve taşınabilir proje varlıklarının toplanması desteklenen özellikler değildir. Bu işlemler UI'da mevcut gibi sunulmaz.
