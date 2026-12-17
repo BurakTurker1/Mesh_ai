@@ -24,6 +24,8 @@ export type JobRecord = {
   error?: JobError;
   cancelRequested: boolean;
   workerId?: string;
+  /** Previous failed/cancelled generation job when this record is a retry. */
+  retryOf?: string;
 };
 
 export type JobSummary = Omit<JobRecord, 'input' | 'result' | 'projectScopeId'> & { hasResult: boolean; legacy: boolean };
@@ -55,6 +57,7 @@ export function isJobRecord(value: unknown): value is JobRecord {
   if (item.type === 'model-quality' && (typeof jobInput.assetId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(jobInput.assetId) || jobInput.analysisProfile !== 'default-v1' || jobInput.analyzerVersion !== QUALITY_ANALYZER_VERSION)) return false;
   if (item.type !== 'model-quality' && (jobInput.assetId !== undefined || jobInput.analysisProfile !== undefined || jobInput.analyzerVersion !== undefined)) return false;
   if (typeof item.cancelRequested !== 'boolean') return false;
+  if (item.retryOf !== undefined && (typeof item.retryOf !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(item.retryOf) || item.retryOf === item.id)) return false;
   if (item.workerId !== undefined && (typeof item.workerId !== 'string' || item.workerId.length > 128)) return false;
   if (item.error !== undefined) {
     if (!item.error || typeof item.error !== 'object') return false;

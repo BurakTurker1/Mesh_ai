@@ -12,6 +12,7 @@ export type WorkerRunOptions = {
   signal: AbortSignal;
   onMessage(message: WorkerMessage): void;
   onWorker(workerId: string | undefined): void;
+  onStderr?(chunk: string): void;
 };
 
 export class WorkerManager {
@@ -72,7 +73,11 @@ export class WorkerManager {
           } catch (error) { protocolError = error instanceof Error ? error : new Error('WORKER_INVALID_MESSAGE'); child.kill(); }
         }
       });
-      child.stderr.on('data', (chunk: Buffer) => { stderrBytes += chunk.byteLength; if (stderrBytes > 1024 * 1024) { protocolError = new Error('WORKER_OUTPUT_LIMIT'); child.kill(); } });
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderrBytes += chunk.byteLength;
+        if (stderrBytes > 1024 * 1024) { protocolError = new Error('WORKER_OUTPUT_LIMIT'); child.kill(); return; }
+        try { options.onStderr?.(chunk.toString('utf8')); } catch { /* logging must not affect worker lifecycle */ }
+      });
       child.once('error', () => settle(forcedError ?? new Error('WORKER_SPAWN_FAILED')));
       child.once('close', (code, signal) => {
         if (settled) return;

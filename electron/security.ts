@@ -6,6 +6,7 @@ export const MAX_IPC_BYTES = 2 * 1024 * 1024;
 export const MAX_PROJECT_BYTES = 5 * 1024 * 1024;
 export const MAX_PROCESS_ARGUMENT_BYTES = 128 * 1024;
 export const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp', '.raw', '.dng']);
+export const HUNYUAN_IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp']);
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -15,6 +16,20 @@ export function assertPayloadSize(value: unknown, maxBytes = MAX_IPC_BYTES): voi
   let serialized: string;
   try { serialized = JSON.stringify(value); } catch { throw new Error('Geçersiz istek verisi.'); }
   if (serialized === undefined || Buffer.byteLength(serialized, 'utf8') > maxBytes) throw new Error('İstek verisi izin verilen boyutu aşıyor.');
+}
+
+function validateArchiveAsset(value: unknown): void {
+  if (!isRecord(value) || typeof value.archivePath !== 'string' || typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256) || value.archivePath !== `models/${value.sha256}.glb` || !Number.isSafeInteger(value.size) || Number(value.size) < 12 || Number(value.size) > 100 * 1024 * 1024) throw new Error('Proje model varlığı referansı geçersiz.');
+}
+
+function validateGeneration(value: unknown): void {
+  if (!isRecord(value) || typeof value.output !== 'string' || value.output.length > 4096 || typeof value.glbPath !== 'string' || value.glbPath.length > 4096 || typeof value.generatedAt !== 'string' || value.generatedAt.length > 64 || (value.approved !== undefined && typeof value.approved !== 'boolean')) throw new Error('Üretim bilgisi geçersiz.');
+  if (value.archiveAsset !== undefined) validateArchiveAsset(value.archiveAsset);
+  if (value.texture !== undefined) {
+    const texture = value.texture;
+    if (!isRecord(texture) || typeof texture.objPath !== 'string' || texture.objPath.length > 4096 || typeof texture.texturePath !== 'string' || texture.texturePath.length > 4096 || typeof texture.glbPath !== 'string' || texture.glbPath.length > 4096 || typeof texture.generatedAt !== 'string' || texture.generatedAt.length > 64) throw new Error('Üretim doku bilgisi geçersiz.');
+    if (texture.archiveAsset !== undefined) validateArchiveAsset(texture.archiveAsset);
+  }
 }
 
 export function validateProcessArguments(args: unknown): asserts args is string[] {
@@ -37,7 +52,7 @@ export function validateProject(value: unknown): asserts value is {
 } {
   assertPayloadSize(value);
   if (!isRecord(value) || !isRecord(value.metadata) || typeof value.metadata.name !== 'string' || !value.metadata.name.trim() || value.metadata.name.length > 160 || typeof value.metadata.createdAt !== 'string' || value.metadata.createdAt.length > 64 || typeof value.metadata.updatedAt !== 'string' || value.metadata.updatedAt.length > 64 || !Array.isArray(value.sources) || value.sources.length > 500 || !value.sources.every((item) => typeof item === 'string' && item.length <= 4096)) throw new Error('Proje verisi geçersiz.');
-  if (value.formatVersion !== undefined && value.formatVersion !== 1) throw new Error('Proje biçimi desteklenmiyor.');
+  if (value.formatVersion !== undefined && value.formatVersion !== 1 && value.formatVersion !== 2) throw new Error('Proje biçimi desteklenmiyor.');
   if (value.projectId !== undefined && (typeof value.projectId !== 'string' || !/^[a-zA-Z0-9-]{16,64}$/.test(value.projectId))) throw new Error('Proje kimliği geçersiz.');
   if (value.applicationVersion !== undefined && (typeof value.applicationVersion !== 'string' || value.applicationVersion.length > 64)) throw new Error('Uygulama sürümü geçersiz.');
   if (value.sceneData !== undefined && (!isRecord(value.sceneData) || value.sceneData.version !== 1 || !Array.isArray(value.sceneData.objects) || value.sceneData.objects.length !== 0)) throw new Error('Proje sahne verisi geçersiz veya desteklenmiyor.');
@@ -59,10 +74,9 @@ export function validateProject(value: unknown): asserts value is {
     const { left, top, right, bottom } = value.focus;
     if (typeof left === 'number' && typeof right === 'number' && right <= left || typeof top === 'number' && typeof bottom === 'number' && bottom <= top) throw new Error('Kırpma alanı boş olamaz.');
   }
-  if (value.generation !== undefined) {
-    const generation = value.generation;
-    if (!isRecord(generation) || typeof generation.output !== 'string' || generation.output.length > 4096 || typeof generation.glbPath !== 'string' || generation.glbPath.length > 4096 || typeof generation.generatedAt !== 'string' || generation.generatedAt.length > 64 || (generation.approved !== undefined && typeof generation.approved !== 'boolean')) throw new Error('Üretim bilgisi geçersiz.');
-  }
+  if (value.generation !== undefined) validateGeneration(value.generation);
+  if (value.batchGenerations !== undefined && (!Array.isArray(value.batchGenerations) || value.batchGenerations.length > 500)) throw new Error('Toplu üretim kayıtları geçersiz.');
+  if (Array.isArray(value.batchGenerations)) value.batchGenerations.forEach(validateGeneration);
 }
 
 export function isWithin(parent: string, candidate: string): boolean {

@@ -1,6 +1,6 @@
 import type { Project } from './types';
 
-export const PROJECT_FORMAT_VERSION = 1;
+export const PROJECT_FORMAT_VERSION = 2;
 
 export function createProjectDocument(name: string, projectId: string, applicationVersion: string, now = new Date().toISOString()): Project {
   const normalizedName = name.trim();

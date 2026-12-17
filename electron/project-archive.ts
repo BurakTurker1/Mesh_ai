@@ -1,14 +1,15 @@
-import AdmZip from 'adm-zip';
+import { createHash } from 'node:crypto';
+import { inflateRawSync } from 'node:zlib';
 import { readFileOnce } from './security';
 
 export type ArchiveLimits = { archiveBytes: number; entries: number; entryBytes: number; totalBytes: number; compressionRatio: number };
-export const PROJECT_ARCHIVE_LIMITS: ArchiveLimits = { archiveBytes: 20 * 1024 * 1024, entries: 256, entryBytes: 5 * 1024 * 1024, totalBytes: 8 * 1024 * 1024, compressionRatio: 100 };
+export const PROJECT_ARCHIVE_LIMITS: ArchiveLimits = { archiveBytes: 128 * 1024 * 1024, entries: 256, entryBytes: 100 * 1024 * 1024, totalBytes: 128 * 1024 * 1024, compressionRatio: 100 };
 const EOCD = 0x06054b50;
 const CENTRAL = 0x02014b50;
 const LOCAL = 0x04034b50;
 const DESCRIPTOR = 0x08074b50;
 
-export type CheckedEntry = { name: string; nameBytes: Buffer; flags: number; method: number; crc: number; compressed: number; uncompressed: number; localOffset: number; external: number; madeBy: number; isDirectory: boolean };
+export type CheckedEntry = { name: string; nameBytes: Buffer; flags: number; method: number; crc: number; compressed: number; uncompressed: number; localOffset: number; dataOffset: number; external: number; madeBy: number; isDirectory: boolean };
 
 function fail(reason: string): never { throw new Error(`Arşiv güvenlik denetimi başarısız: ${reason}`); }
 function ensureRange(buffer: Buffer, offset: number, length: number, boundary = buffer.length): void {
@@ -21,6 +22,29 @@ function validName(nameBytes: Buffer): { name: string; canonical: string; isDire
   const components = (isDirectory ? name.slice(0, -1) : name).split('/');
   if (components.some((component) => !component || component === '.' || component === '..' || component.includes(':'))) fail('arşiv yolu geçersiz.');
   return { name, isDirectory, canonical: components.join('/').normalize('NFC').toLocaleLowerCase('en-US') };
+}
+
+const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
+  let value = index;
+  for (let bit = 0; bit < 8; bit += 1) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
+  return value >>> 0;
+});
+
+function crc32(data: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of data) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+export function readProjectArchiveEntry(buffer: Buffer, entry: CheckedEntry, maxOutputBytes = PROJECT_ARCHIVE_LIMITS.entryBytes): Buffer {
+  if (entry.isDirectory || entry.uncompressed > maxOutputBytes) fail('arşiv girdisi boyut sınırını aşıyor.');
+  const compressed = buffer.subarray(entry.dataOffset, entry.dataOffset + entry.compressed);
+  let data: Buffer;
+  try {
+    data = entry.method === 0 ? Buffer.from(compressed) : inflateRawSync(compressed, { maxOutputLength: maxOutputBytes });
+  } catch { return fail('arşiv girdisi güvenli biçimde açılamadı.'); }
+  if (data.length !== entry.uncompressed || crc32(data) !== entry.crc) fail('arşiv girdisinin boyutu veya CRC doğrulaması başarısız.');
+  return data;
 }
 
 function findEndRecord(buffer: Buffer): { offset: number; entries: number; centralOffset: number; centralSize: number } {
@@ -76,7 +100,7 @@ export function validateProjectArchiveBuffer(buffer: Buffer, limits: ArchiveLimi
     if (total > limits.totalBytes) fail('toplam açılmış boyut sınırı aşıldı.');
     if (uncompressed > 0 && (compressed === 0 || uncompressed / compressed > limits.compressionRatio)) fail('sıkıştırma oranı sınırı aşıldı.');
     if (method === 0 && compressed !== uncompressed) fail('saklanan girdinin boyutları uyuşmuyor.');
-    entries.push({ name: parsed.name, nameBytes: Buffer.from(nameBytes), flags, method, crc, compressed, uncompressed, localOffset, external, madeBy, isDirectory });
+    entries.push({ name: parsed.name, nameBytes: Buffer.from(nameBytes), flags, method, crc, compressed, uncompressed, localOffset, dataOffset: 0, external, madeBy, isDirectory });
     position += recordSize;
   }
   if (position !== end.centralOffset + end.centralSize) fail('merkez dizinde beklenmeyen veri var.');
@@ -95,6 +119,7 @@ export function validateProjectArchiveBuffer(buffer: Buffer, limits: ArchiveLimi
     if ((flags & 8) === 0 && (crc !== entry.crc || compressed !== entry.compressed || uncompressed !== entry.uncompressed)) fail('yerel ve merkez boyutları uyuşmuyor.');
     if ((flags & 8) !== 0 && ((crc !== 0 && crc !== entry.crc) || (compressed !== 0 && compressed !== entry.compressed) || (uncompressed !== 0 && uncompressed !== entry.uncompressed))) fail('veri tanımlayıcısı başlıkları uyuşmuyor.');
     const dataStart = offset + headerSize, dataEnd = dataStart + entry.compressed;
+    entry.dataOffset = dataStart;
     ensureRange(buffer, dataStart, entry.compressed, end.centralOffset);
     let rangeEnd = dataEnd;
     if (flags & 8) {
@@ -117,12 +142,21 @@ export function validateProjectArchiveBuffer(buffer: Buffer, limits: ArchiveLimi
 export function readProjectJsonFromArchiveBuffer(buffer: Buffer, limits: ArchiveLimits = PROJECT_ARCHIVE_LIMITS): unknown {
   const validatedEntries = validateProjectArchiveBuffer(buffer, limits);
   const expected = validatedEntries.find((entry) => entry.name === 'project.json')!;
-  const archive = new AdmZip(buffer);
-  const matches = archive.getEntries().filter((entry) => entry.entryName === 'project.json');
-  if (matches.length !== 1) fail('project.json yineleniyor.');
-  const data = matches[0].getData();
-  if (!data || data.length > limits.entryBytes || data.length !== expected.uncompressed) fail('project.json açılmış boyutu geçersiz.');
+  const data = readProjectArchiveEntry(buffer, expected, Math.min(limits.entryBytes, 5 * 1024 * 1024));
+  if (!data.length) fail('project.json girdisi boş.');
   return JSON.parse(data.toString('utf8'));
+}
+
+export function readProjectAssetFromArchiveBuffer(buffer: Buffer, assetId: string, expectedSize: number, expectedSha256: string, limits: ArchiveLimits = PROJECT_ARCHIVE_LIMITS): Buffer {
+  if (!/^[a-f0-9]{64}$/.test(assetId) || expectedSha256 !== assetId || !Number.isSafeInteger(expectedSize) || expectedSize < 12 || expectedSize > 100 * 1024 * 1024) fail('Proje model varlığı referansı geçersiz.');
+  const entryName = `models/${assetId}.glb`;
+  const entries = validateProjectArchiveBuffer(buffer, limits);
+  const entry = entries.find((candidate) => candidate.name === entryName && !candidate.isDirectory);
+  if (!entry || entry.uncompressed !== expectedSize) fail('Proje model dosyası eksik veya boyutu uyuşmuyor.');
+  const bytes = readProjectArchiveEntry(buffer, entry, Math.min(limits.entryBytes, 100 * 1024 * 1024));
+  if (bytes.toString('ascii', 0, 4) !== 'glTF' || bytes.readUInt32LE(4) !== 2 || bytes.readUInt32LE(8) !== bytes.length) fail('Proje model GLB dosyası bozuk.');
+  if (createHash('sha256').update(bytes).digest('hex') !== expectedSha256) fail('Proje model SHA-256 doğrulaması başarısız.');
+  return bytes;
 }
 
 export function readProjectJsonFile(filePath: string): unknown {

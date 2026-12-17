@@ -24,6 +24,7 @@ const meshApi = {
   },
   chooseImages: () => ipcRenderer.invoke('images:choose'),
   chooseImageFolder: () => ipcRenderer.invoke('images:choose-folder'),
+  imagePreview: (filePath: string) => ipcRenderer.invoke('images:preview', filePath) as Promise<string>,
   createProject: (name: string) => ipcRenderer.invoke('project:new', name),
   saveProject: (project: Project) => ipcRenderer.invoke('project:save', project),
   saveProjectAs: (project: Project) => ipcRenderer.invoke('project:save-as', project),
@@ -42,6 +43,7 @@ const meshApi = {
   libraryAdd: (project: Project) => ipcRenderer.invoke('library:add', project),
   libraryList: () => ipcRenderer.invoke('library:list'),
   readModel: (filePath: string) => ipcRenderer.invoke('model:read', filePath),
+  readProjectAsset: (assetId: string) => ipcRenderer.invoke('project:read-asset', assetId) as Promise<Uint8Array>,
 } satisfies Window['meshApi'];
 
 contextBridge.exposeInMainWorld('meshApi', meshApi);

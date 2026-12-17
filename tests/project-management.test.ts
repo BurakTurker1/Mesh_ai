@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
-import { createNewProject, listRecentProjects, normalizeProjectDocument, openProjectFile, openRecentProject, rememberProject, saveProjectFile } from '../electron/project-management';
+import { createNewProject, listRecentProjects, normalizeProjectDocument, openProjectFile, openRecentProject, readProjectAssetFile, rememberProject, saveProjectFile } from '../electron/project-management';
 import { createProjectDocument, hasUnsavedChanges, projectSnapshot } from '../src/project-core';
 import { validateProject } from '../electron/security';
 
@@ -20,7 +20,7 @@ describe('project lifecycle', () => {
     const project = createNewProject('Chair', '0.3.0', '2026-12-02T12:00:00.000Z');
     expect(project.metadata).toEqual({ name: 'Chair', createdAt: '2026-12-02T12:00:00.000Z', updatedAt: '2026-12-02T12:00:00.000Z' });
     expect(project.projectId).toMatch(/^[a-f0-9-]{36}$/);
-    expect(project.formatVersion).toBe(1);
+    expect(project.formatVersion).toBe(2);
     expect(project.sceneData.objects).toEqual([]);
     expect(() => createNewProject('   ', '0.3.0')).toThrow(/Proje adı/);
   });
@@ -85,7 +85,7 @@ describe('project lifecycle', () => {
     expect(() => validateProject({ ...project, metadata: { ...project.metadata, name: '   ' } })).toThrow(/Proje verisi/);
     expect(() => validateProject({ ...project, scale: { value: Number.NaN, unit: 'cm', confidence: 10 } })).toThrow(/ölçeği/);
     expect(() => normalizeProjectDocument({ ...project, projectId: '../bad' }, 'valid.my3d', '0.3.0')).toThrow(/kimliği/);
-    expect(() => normalizeProjectDocument({ ...project, formatVersion: 2 }, 'valid.my3d', '0.3.0')).toThrow();
+    expect(() => normalizeProjectDocument({ ...project, formatVersion: 3 }, 'valid.my3d', '0.3.0')).toThrow();
     expect(() => normalizeProjectDocument({ ...project, sceneData: { version: 1, objects: [{ type: 'mesh' }] } }, 'valid.my3d', '0.3.0')).toThrow(/sahne/);
   });
 
@@ -104,6 +104,44 @@ describe('project lifecycle', () => {
     const saved = projectSnapshot(project);
     expect(hasUnsavedChanges(project, saved)).toBe(false);
     expect(hasUnsavedChanges({ ...project, metadata: { ...project.metadata, name: 'Edited' } }, saved)).toBe(true);
+  });
+
+  it('embeds and reloads the real R4 GLB after moving the project archive', () => {
+    const source = path.resolve('runtime/hunyuan3d/test-output/blue-ceramic-vase.glb');
+    if (!fs.existsSync(source)) return;
+    const directory = tempDirectory();
+    const original = path.join(directory, 'vase.my3d');
+    const movedDirectory = path.join(directory, 'moved'); fs.mkdirSync(movedDirectory);
+    const moved = path.join(movedDirectory, 'vase.my3d');
+    const project = createNewProject('R4 vase', '0.4.0');
+    project.generation = { output: path.dirname(source), glbPath: source, generatedAt: new Date().toISOString(), engine: 'hunyuan3d' };
+    saveProjectFile(original, project, '0.4.0', undefined, (glbPath) => fs.readFileSync(glbPath));
+    const opened = openProjectFile(original, '0.4.0').project;
+    const ref = opened.generation?.archiveAsset;
+    expect(ref?.size).toBe(fs.statSync(source).size);
+    expect(fs.statSync(original).size).toBeGreaterThan(5 * 1024 * 1024);
+    fs.copyFileSync(original, moved);
+    const reopened = openProjectFile(moved, '0.4.0').project;
+    const bytes = readProjectAssetFile(moved, reopened.generation!.archiveAsset!.sha256);
+    expect(bytes.length).toBe(ref!.size);
+    expect(bytes.subarray(0, 4).toString('ascii')).toBe('glTF');
+  }, 120_000);
+
+  it('returns a controlled error when an embedded model is missing or corrupt', () => {
+    const directory = tempDirectory();
+    const source = path.join(directory, 'model.glb');
+    const bytes = Buffer.alloc(20); bytes.write('glTF', 0, 'ascii'); bytes.writeUInt32LE(2, 4); bytes.writeUInt32LE(20, 8);
+    fs.writeFileSync(source, bytes);
+    const file = path.join(directory, 'project.my3d');
+    const project = createNewProject('Embedded', '0.4.0');
+    project.generation = { output: directory, glbPath: source, generatedAt: new Date().toISOString(), engine: 'hunyuan3d' };
+    saveProjectFile(file, project, '0.4.0', undefined, (glbPath) => fs.readFileSync(glbPath));
+    const assetId = openProjectFile(file, '0.4.0').project.generation!.archiveAsset!.sha256;
+    const archive = new AdmZip(file); archive.deleteFile(`models/${assetId}.glb`); archive.writeZip(file);
+    expect(() => readProjectAssetFile(file, assetId)).toThrow(/eksik/i);
+    saveProjectFile(file, project, '0.4.0', undefined, (glbPath) => fs.readFileSync(glbPath));
+    const corrupt = new AdmZip(file); const altered = Buffer.from(bytes); altered[12] = 0xff; corrupt.updateFile(`models/${assetId}.glb`, altered); corrupt.writeZip(file);
+    expect(() => readProjectAssetFile(file, assetId)).toThrow();
   });
 
   it('updates recent projects, opens by opaque ID, and identifies missing or broken entries', () => {

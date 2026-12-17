@@ -2,6 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { assertRegularFile, readFileOnce } from './security';
+import { PROJECT_ARCHIVE_LIMITS } from './project-archive';
 
 const PROJECT_FILES = new Set(['.my3d']);
 const MAX_REGISTRY_BYTES = 2 * 1024 * 1024;
@@ -56,7 +57,7 @@ export class ProjectOwnershipRepository {
 
   private identify(filePath: string): { realPath: string; key: string; fingerprint: string } {
     const realPath = assertRegularFile(filePath, PROJECT_FILES, 'Proje');
-    const bytes = readFileOnce(realPath, 20 * 1024 * 1024);
+    const bytes = readFileOnce(realPath, PROJECT_ARCHIVE_LIMITS.archiveBytes);
     return { realPath, key: this.keyForPath(realPath), fingerprint: createHash('sha256').update(bytes).digest('hex') };
   }
 

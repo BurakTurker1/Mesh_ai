@@ -104,6 +104,39 @@ export class JobManager {
     return retried;
   }
 
+  retryGeneration(id: string, project: Project, projectScopeId: string): JobRecord {
+    if (!this.accepting) throw new Error('Uygulama kapanırken görev yeniden denenemez.');
+    this.assertScope(projectScopeId);
+    const existing = this.jobs.get(id);
+    if (!existing || existing.type !== 'geometry-generation' || !existing.projectScopeId || !['failed', 'cancelled'].includes(existing.status)) throw new Error('Yalnızca başarısız veya iptal edilmiş geometri üretimi yeniden denenebilir.');
+    if (existing.projectScopeId !== projectScopeId || existing.projectId !== project.projectId) throw new Error('Görev yalnızca ilişkili proje oturumuyla yeniden denenebilir.');
+    if (this.queue.pendingCount + this.queue.activeCount >= 100) throw new Error('Görev kuyruğu dolu; önce bekleyen görevleri tamamlayın veya iptal edin.');
+    const timestamp = now();
+    const retried: JobRecord = {
+      ...existing,
+      id: randomUUID(),
+      name: `Geometri üretimi · ${project.metadata.name}`.slice(0, 160),
+      status: 'queued',
+      progress: 0,
+      progressMessage: 'Yeniden kuyruğa alındı',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      startedAt: undefined,
+      completedAt: undefined,
+      input: { project: structuredClone(project) },
+      result: undefined,
+      error: undefined,
+      cancelRequested: false,
+      workerId: undefined,
+      retryOf: existing.id,
+    };
+    try { this.commit(retried); } catch { throw new Error('Görev geçmişine güvenli biçimde yazılamadı.'); }
+    this.queue.enqueue(retried.id);
+    this.runnableScopes.add(projectScopeId);
+    this.schedule();
+    return retried;
+  }
+
   cancel(id: string, projectScopeId: string): void {
     const job = this.jobs.get(id);
     if (!job || !job.projectScopeId || job.projectScopeId !== projectScopeId) throw new Error('Görev bu proje oturumunda bulunamadı.');
@@ -201,7 +234,18 @@ export class JobManager {
       else {
         const code = error instanceof Error && /^[A-Z0-9_]{1,64}$/.test(error.message) ? error.message : 'JOB_FAILED';
         console.error(`[JOBS:${job.id}] ${code}`);
-        this.finish(job.id, 'failed', undefined, { code, message: 'Görev tamamlanamadı. Worker ve hata kodu uygulama günlüklerine yazıldı.' });
+        const generationErrors: Record<string, string> = {
+          HUNYUAN_IMAGE_INVALID: 'Seçilen görsel okunamadı. JPG, PNG, WEBP, TIFF veya BMP dosyasını yeniden seçin.',
+          HUNYUAN_CUDA_UNAVAILABLE: 'Hunyuan3D için CUDA uyumlu GPU kullanılamıyor.',
+          HUNYUAN_CUDA_OOM: 'GPU belleği yetersiz kaldı. Diğer GPU işlerini kapatıp yeniden deneyin.',
+          HUNYUAN_CUDA_ERROR: 'CUDA inference hatası oluştu. Ayrıntılar uygulama günlüklerinde.',
+          HUNYUAN_CHECKPOINT_MISSING: 'Yerel Hunyuan3D checkpoint bulunamadı; otomatik indirme yapılmadı.',
+          HUNYUAN_OUTPUT_FAILED: 'GLB dosyası oluşturulamadı. Ayrıntılar uygulama günlüklerinde.',
+          HUNYUAN_INFERENCE_FAILED: 'Hunyuan3D üretimi tamamlanamadı. Ayrıntılar uygulama günlüklerinde.',
+          WORKER_SPAWN_FAILED: 'Hunyuan3D worker başlatılamadı. Python ortamını ve günlükleri kontrol edin.',
+        };
+        const message = job.type === 'geometry-generation' ? generationErrors[code] ?? 'Görev tamamlanamadı. Worker ve hata kodu uygulama günlüklerine yazıldı.' : 'Görev tamamlanamadı. Worker ve hata kodu uygulama günlüklerine yazıldı.';
+        this.finish(job.id, 'failed', undefined, { code, message });
       }
     } finally { this.active.delete(job.id); this.queue.complete(job.id); }
   }

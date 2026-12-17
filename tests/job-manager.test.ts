@@ -142,6 +142,26 @@ describe('persistent JobManager', () => {
     expect(attempts).toBe(2);
   });
 
+  it('keeps a failed generation in history and creates a linked new job ID for retry', async () => {
+    const folder = temporaryDirectory(); const repo = new FileJobRepository(folder); let attempts = 0;
+    const service = manager(async () => { attempts += 1; if (attempts === 1) throw new Error('HUNYUAN_INFERENCE_FAILED'); return { results: [{ glbPath: 'generated/retry.glb' }] }; }, repo);
+    const original = service.create('geometry-generation', project(), TEST_SCOPE);
+    await waitFor(() => service.get(original.id)?.status === 'failed');
+    const retried = service.retryGeneration(original.id, original.input.project, TEST_SCOPE);
+    expect(retried.id).not.toBe(original.id);
+    expect(retried.retryOf).toBe(original.id);
+    expect(service.get(original.id)?.status).toBe('failed');
+    await waitFor(() => service.get(retried.id)?.status === 'completed');
+    expect(service.get(original.id)).toMatchObject({ status: 'failed', error: { code: 'HUNYUAN_INFERENCE_FAILED' } });
+    expect(service.get(retried.id)).toMatchObject({ status: 'completed', retryOf: original.id });
+    const reopenedHistory = new FileJobRepository(folder).load();
+    expect(reopenedHistory.map((job) => job.id)).toContain(original.id);
+    expect(reopenedHistory.map((job) => job.id)).toContain(retried.id);
+    expect(reopenedHistory.find((job) => job.id === original.id)).toMatchObject({ status: 'failed' });
+    expect(reopenedHistory.find((job) => job.id === retried.id)).toMatchObject({ status: 'completed', retryOf: original.id });
+    expect(toJobSummary(retried).retryOf).toBe(original.id);
+  });
+
   it('does not allow a late worker progress callback to mutate a terminal job', async () => {
     let lateProgress!: (value: number, message: string) => void;
     const repo = new MemoryRepository();

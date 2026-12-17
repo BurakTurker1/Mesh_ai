@@ -14,6 +14,8 @@ export function App() {
   const [initial] = useState(() => { const project = yeni(); return { project, snapshot: projectSnapshot(project) }; });
   const [proje, setProje] = useState<Project>(initial.project);
   const [hasProject, setHasProject] = useState(true);
+  const [projectSessionReady, setProjectSessionReady] = useState(false);
+  const initialProjectSession = useRef<Promise<Project> | null>(null);
   const [savedSnapshot, setSavedSnapshot] = useState(initial.snapshot);
   const [projectPath, setProjectPath] = useState<string | null>(null);
   const [recents, setRecents] = useState<RecentProject[]>([]);
@@ -24,6 +26,21 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const dirty = hasProject && hasUnsavedChanges(proje, savedSnapshot);
   useEffect(() => { void window.meshApi.rendererReady().catch(() => undefined); }, []);
+  useEffect(() => {
+    let active = true;
+    initialProjectSession.current ??= window.meshApi.createProject(initial.project.metadata.name);
+    void initialProjectSession.current.then((project) => {
+      if (!active) return;
+      setProje(project);
+      setSavedSnapshot(projectSnapshot(project));
+      setProjectPath(null);
+      setHasProject(true);
+      setProjectSessionReady(true);
+    }).catch((error: unknown) => {
+      if (active) setNot(error instanceof Error ? error.message : "Proje oturumu açılamadı.");
+    });
+    return () => { active = false; };
+  }, [initial.project.metadata.name]);
   const [motor, setMotor] = useState<EngineStatus | null>(null);
   const [dokuMotoru, setDokuMotoru] = useState<TextureStatus | null>(null);
   const [sayfa, setSayfa] = useState<"Oluştur" | "Kütüphane" | "İşler" | "Kalite Kontrolü">(
@@ -32,6 +49,10 @@ export function App() {
   const [not, setNot] = useState("Yerel-öncelikli mod aktif.");
   const [kutuphane, setKutuphane] = useState<LibraryAsset[]>([]);
   const [jobs, setJobs] = useState<JobSummary[]>([]);
+  const [jobOutputs, setJobOutputs] = useState<Record<string, string>>({});
+  const [jobResultErrors, setJobResultErrors] = useState<Record<string, string>>({});
+  const [viewerStatus, setViewerStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+  const [imagePreviews, setImagePreviews] = useState<Record<string, string>>({});
   const [qualityAssets, setQualityAssets] = useState<QualityAssetRef[]>([]);
   const [qualityReports, setQualityReports] = useState<Record<string, Omit<QualityAnalysis, "projectScopeId">>>({});
   const [selectedQualityAssetId, setSelectedQualityAssetId] = useState("");
@@ -60,6 +81,7 @@ export function App() {
           const result = value as { results?: Array<NonNullable<Project["generation"]> & { qualityReport?: Project["qualityReport"] }>; texture?: NonNullable<Project["generation"]>["texture"] };
           if (job.type === "geometry-generation" && result?.results?.[0]) {
             const first = result.results[0];
+            if (first.glbPath) setJobOutputs((current) => ({ ...current, [job.id]: first.glbPath! }));
             setProje((current) => current.projectId === job.projectId ? { ...current, generation: first, batchGenerations: result.results as NonNullable<Project["batchGenerations"]>, qualityReport: first.qualityReport, edits: [...current.edits, `v${current.edits.length + 1} Hunyuan3D görev sonucu`] } : current);
             setNot("Geometri görevi tamamlandı. İlk modeli inceleyip onaylayın.");
             appliedJobs.current.add(job.id);
@@ -72,7 +94,7 @@ export function App() {
             setNot("Model kalite analizi tamamlandı.");
             appliedJobs.current.add(job.id);
           }
-        }).catch(() => { requestedJobResults.current.delete(job.id); setNot("Tamamlanan görev sonucu yüklenemedi."); });
+        }).catch(() => { requestedJobResults.current.delete(job.id); setJobResultErrors((current) => ({ ...current, [job.id]: "Tamamlanan görev sonucu main process'ten alınamadı." })); setNot("Tamamlanan görev sonucu yüklenemedi."); });
       }
     };
     const unsubscribe = window.meshApi.onJobsUpdated(applyJobs);
@@ -81,13 +103,13 @@ export function App() {
   }, [proje.projectId, projectPath]);
   useEffect(() => {
     setQualityReports({}); setSelectedQualityAssetId("");
-    if (!hasProject) { setQualityAssets([]); return; }
+    if (!hasProject || !projectSessionReady) { setQualityAssets([]); return; }
     void window.meshApi.qualityAssets().then((assets) => { setQualityAssets(assets); setSelectedQualityAssetId((current) => assets.some((asset) => asset.assetId === current) ? current : assets[0]?.assetId ?? ""); }).catch(() => { setQualityAssets([]); setNot("Bu proje için analiz edilebilir modeller yüklenemedi."); });
-  }, [projectPath, proje.projectId, hasProject]);
+  }, [projectPath, proje.projectId, hasProject, projectSessionReady]);
   useEffect(() => {
-    if (!hasProject) return;
+    if (!hasProject || !projectSessionReady) return;
     void window.meshApi.qualityAssets().then((assets) => { setQualityAssets(assets); setSelectedQualityAssetId((current) => assets.some((asset) => asset.assetId === current) ? current : assets[0]?.assetId ?? ""); }).catch(() => undefined);
-  }, [jobs, hasProject]);
+  }, [jobs, hasProject, projectSessionReady]);
   useEffect(() => window.meshApi.onRequestClose(() => {
     if (dirty) { setPendingAction({ type: "quit" }); setShowUnsaved(true); }
     else void window.meshApi.approveWindowClose();
@@ -96,6 +118,7 @@ export function App() {
   const acceptProject = (opened: OpenedProject) => {
     setProje(opened.project);
     setHasProject(true);
+    setProjectSessionReady(true);
     setSavedSnapshot(projectSnapshot(opened.project));
     setProjectPath(opened.path);
     setNot(`Proje açıldı: ${opened.project.metadata.name}`);
@@ -120,14 +143,14 @@ export function App() {
     try {
       if (action.type === "new") {
         const project = await window.meshApi.createProject(action.name);
-        setProje(project); setSavedSnapshot(projectSnapshot(project)); setProjectPath(null); setHasProject(true); setNot("Yeni proje oluşturuldu.");
+        setProje(project); setSavedSnapshot(projectSnapshot(project)); setProjectPath(null); setHasProject(true); setProjectSessionReady(true); setNot("Yeni proje oluşturuldu.");
       } else if (action.type === "open") {
         const opened = await window.meshApi.openProject(); if (opened) acceptProject(opened);
       } else if (action.type === "recent") {
         acceptProject(await window.meshApi.openRecentProject(action.id));
       } else if (action.type === "close") {
         await window.meshApi.closeProject();
-        const project = yeni(); setProje(project); setSavedSnapshot(projectSnapshot(project)); setProjectPath(null); setHasProject(false); setNot("Proje kapatıldı.");
+        const project = yeni(); setProje(project); setSavedSnapshot(projectSnapshot(project)); setProjectPath(null); setHasProject(false); setProjectSessionReady(false); setNot("Proje kapatıldı.");
       } else {
         await window.meshApi.approveWindowClose();
       }
@@ -154,12 +177,17 @@ export function App() {
       metadata: { ...x.metadata, updatedAt: new Date().toISOString() },
     }));
   const ekle = async (klasor = false) => {
-    const d = klasor
-      ? await window.meshApi.chooseImageFolder()
-      : await window.meshApi.chooseImages();
-    if (d.length) {
+    if (!projectSessionReady) return setNot("Proje oturumu hazırlanıyor.");
+    try {
+      const d = klasor ? await window.meshApi.chooseImageFolder() : await window.meshApi.chooseImages();
+      if (!d.length) return;
+      const previewPaths = klasor ? d.slice(0, 1) : d;
+      const previews = await Promise.all(previewPaths.map(async (source) => [source, await window.meshApi.imagePreview(source)] as const));
+      setImagePreviews((current) => ({ ...current, ...Object.fromEntries(previews) }));
       g({ sources: [...proje.sources, ...d] });
-      setNot(`${d.length} görsel eklendi.`);
+      setNot(`${d.length} doğrulanmış görsel eklendi.`);
+    } catch (error) {
+      setNot(error instanceof Error ? error.message : "Görsel doğrulanamadı.");
     }
   };
   const gorselSil = (index: number) => {
@@ -167,19 +195,38 @@ export function App() {
     setNot("Görsel kaldırıldı.");
   };
   const uret = async () => {
+    if (!projectSessionReady) return setNot("Proje oturumu hazırlanıyor.");
     if (!proje.sources.length) return setNot("Önce görsel ekleyin.");
-    const durum = await window.meshApi.engineStatus();
-    setMotor(durum);
-    if (!durum.ready) return setNot(durum.message);
-    const adet = proje.generationMode === "batch" ? proje.sources.length : 1;
     try {
+      const durum = await window.meshApi.engineStatus();
+      setMotor(durum);
+      if (!durum.ready) return setNot(durum.message);
       const job = await window.meshApi.createJob("geometry-generation", proje);
-      setNot(`Görev kuyruğa eklendi: ${job.name}`);
+      setJobs((items) => [job, ...items.filter((item) => item.id !== job.id)]);
+      setNot(`Gerçek Hunyuan3D üretimi kuyruğa eklendi · ${job.id}`);
       setSayfa("İşler");
     } catch (e) {
       setNot(e instanceof Error ? e.message : "Üretim hatası");
     }
   };
+  const retryJob = async (id: string) => {
+    const previous = jobs.find((job) => job.id === id);
+    if (!previous) throw new Error("Yeniden denenecek görev geçmişte bulunamadı.");
+    if (previous.type === "model-quality") {
+      const retried = await window.meshApi.retryQualityJob(id);
+      setJobs((items) => items.map((item) => item.id === id ? retried : item));
+      setNot("Kalite analizi yeniden kuyruğa alındı.");
+      return;
+    }
+    const retried = await window.meshApi.retryJob(id, proje);
+    setJobs((items) => [retried, ...items.filter((item) => item.id !== retried.id)]);
+    setNot(`Üretim yeniden kuyruğa alındı · yeni görev ${retried.id}`);
+  };
+  const generationJob = jobs.filter((job) => job.projectId === proje.projectId && job.type === "geometry-generation").sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  const generationInFlight = generationJob?.status === "queued" || generationJob?.status === "running";
+  const generationResultLoading = generationJob?.status === "completed" && !jobOutputs[generationJob.id] && !jobResultErrors[generationJob.id];
+  const modelLoadingMessage = generationInFlight ? generationJob.progressMessage ?? "Yeni model üretiliyor…" : generationResultLoading ? "Üretim tamamlandı; GLB sonucu yükleniyor…" : undefined;
+  const modelErrorMessage = generationJob?.status === "completed" ? jobResultErrors[generationJob.id] ?? (viewerStatus === "error" ? "Üretim tamamlandı ancak GLB viewport'ta görüntülenemedi." : undefined) : undefined;
   const modeliOnayla = () => {
     if (!proje.generation) return;
     g({
@@ -246,11 +293,11 @@ export function App() {
             <h1>{sayfa}</h1>
           </div>
           <div className="project-actions">
-            <button disabled={busy} onClick={() => { setNewProjectName("Yeni Proje"); setShowNewProject(true); }}>Yeni</button>
-            <button disabled={busy} onClick={() => void requestAction({ type: "open" })}>Aç</button>
-            <button className="primary" disabled={busy || !hasProject} onClick={() => void save()}>Kaydet</button>
-            <button disabled={busy || !hasProject} onClick={() => void save(true)}>Farklı Kaydet</button>
-            <button disabled={busy || !hasProject} onClick={() => void requestAction({ type: "close" })}>Projeyi Kapat</button>
+            <button disabled={busy || !projectSessionReady} onClick={() => { setNewProjectName("Yeni Proje"); setShowNewProject(true); }}>Yeni</button>
+            <button disabled={busy || !projectSessionReady} onClick={() => void requestAction({ type: "open" })}>Aç</button>
+            <button className="primary" disabled={busy || !hasProject || !projectSessionReady} onClick={() => void save()}>Kaydet</button>
+            <button disabled={busy || !hasProject || !projectSessionReady} onClick={() => void save(true)}>Farklı Kaydet</button>
+            <button disabled={busy || !hasProject || !projectSessionReady} onClick={() => void requestAction({ type: "close" })}>Projeyi Kapat</button>
           </div>
         </header>
         <div className="notice">{not}</div>
@@ -264,7 +311,7 @@ export function App() {
             {recents.length ? recents.map((recent) => <div className="recent-project" key={recent.id}><button disabled={busy || recent.status !== "ready"} onClick={() => void requestAction({ type: "recent", id: recent.id })}><b>{recent.name}</b><small>{recent.path}</small></button><span className={recent.status === "ready" ? "ready" : "broken"}>{recent.status === "ready" ? "Hazır" : recent.status === "missing" ? "Eksik" : "Bozuk"}</span></div>) : <p className="muted">Henüz açılan proje yok.</p>}
           </details>
         </section>
-        {sayfa === "İşler" ? <JobsPanel jobs={jobs} project={proje} onRefresh={async () => setJobs(await window.meshApi.jobs())} onCancel={async (id) => setJobs(await window.meshApi.cancelJob(id))} onRetry={async (id) => { const job = jobs.find((item) => item.id === id); const retried = job?.type === "model-quality" ? await window.meshApi.retryQualityJob(id) : await window.meshApi.retryJob(id, proje); setJobs((items) => items.map((item) => item.id === id ? retried : item)); }} onResume={async () => setJobs(await window.meshApi.resumeJobs())} onError={(message) => setNot(message)} /> : !hasProject ? <section className="project-empty"><span className="eyebrow">PROJE YÖNETİMİ</span><h2>Açık proje yok</h2><p>Yeni bir proje oluşturun veya var olan bir `.my3d` dosyasını açın.</p><div><button className="primary" onClick={() => { setNewProjectName("Yeni Proje"); setShowNewProject(true); }}>Yeni Proje</button><button onClick={() => void requestAction({ type: "open" })}>Proje Aç</button></div></section> : sayfa === "Kalite Kontrolü" ? (
+        {sayfa === "İşler" ? <JobsPanel jobs={jobs} project={proje} jobOutputs={jobOutputs} onRefresh={async () => setJobs(await window.meshApi.jobs())} onCancel={async (id) => setJobs(await window.meshApi.cancelJob(id))} onRetry={retryJob} onResume={async () => setJobs(await window.meshApi.resumeJobs())} onError={(message) => setNot(message)} /> : !hasProject ? <section className="project-empty"><span className="eyebrow">PROJE YÖNETİMİ</span><h2>Açık proje yok</h2><p>Yeni bir proje oluşturun veya var olan bir `.my3d` dosyasını açın.</p><div><button className="primary" onClick={() => { setNewProjectName("Yeni Proje"); setShowNewProject(true); }}>Yeni Proje</button><button onClick={() => void requestAction({ type: "open" })}>Proje Aç</button></div></section> : sayfa === "Kalite Kontrolü" ? (
           <QualityControlPanel assets={qualityAssets} jobs={jobs} reports={qualityReports} selectedAssetId={selectedQualityAssetId} onSelectAsset={setSelectedQualityAssetId} onAnalyze={async () => { const job = await window.meshApi.createQualityJob(selectedQualityAssetId, "default-v1", QUALITY_ANALYZER_VERSION); setJobs((items) => [job, ...items.filter((item) => item.id !== job.id)]); setNot("Kalite analizi kuyruğa eklendi."); }} onRetry={async (id) => { const job = await window.meshApi.retryQualityJob(id); setJobs((items) => items.map((item) => item.id === id ? job : item)); }} onCancel={async (id) => setJobs(await window.meshApi.cancelJob(id))} onError={setNot} />
         ) : sayfa === "Oluştur" ? (
           <Olustur
@@ -274,6 +321,12 @@ export function App() {
             g={g}
             ekle={ekle}
             gorselSil={gorselSil}
+            imagePreviews={imagePreviews}
+            generationJob={generationJob}
+            generationLoadError={modelErrorMessage}
+            generationLoadingMessage={modelLoadingMessage}
+            onViewportStatus={setViewerStatus}
+            projectSessionReady={projectSessionReady}
             uret={uret}
             modeliOnayla={modeliOnayla}
             dokuUret={dokuUret}
@@ -339,7 +392,7 @@ function QualityControlPanel({ assets, jobs, reports, selectedAssetId, onSelectA
   </section>;
 }
 
-function JobsPanel({ jobs, project, onRefresh, onCancel, onRetry, onResume, onError }: { jobs: JobSummary[]; project: Project; onRefresh(): Promise<void>; onCancel(id: string): Promise<void>; onRetry(id: string): Promise<void>; onResume(): Promise<void>; onError(message: string): void }) {
+function JobsPanel({ jobs, project, jobOutputs, onRefresh, onCancel, onRetry, onResume, onError }: { jobs: JobSummary[]; project: Project; jobOutputs: Record<string, string>; onRefresh(): Promise<void>; onCancel(id: string): Promise<void>; onRetry(id: string): Promise<void>; onResume(): Promise<void>; onError(message: string): void }) {
   const labels: Record<JobSummary["status"], string> = { queued: "Kuyrukta", running: "Çalışıyor", completed: "Tamamlandı", failed: "Başarısız", cancelled: "İptal edildi" };
   const run = async (action: () => Promise<void>) => { try { await action(); } catch (error) { onError(error instanceof Error ? error.message : "Görev işlemi tamamlanamadı."); } };
   return <section className="jobs-panel">
@@ -348,13 +401,21 @@ function JobsPanel({ jobs, project, onRefresh, onCancel, onRetry, onResume, onEr
       const active = job.status === "queued" || job.status === "running";
       const retryable = (job.status === "failed" || job.status === "cancelled") && job.projectId === project.projectId;
       return <article className={`job-card job-${job.status}`} key={job.id}>
-        <div className="job-title"><div><span className={`job-status status-${job.status}`}>{labels[job.status]}</span><h3>{job.name}</h3></div>{active && <button onClick={() => void run(() => onCancel(job.id))}>İptal et</button>}{retryable && <button onClick={() => void run(() => onRetry(job.id))}>Yeniden dene</button>}</div>
-        <div className="job-progress"><span style={{ width: `${job.progress}%` }} /></div><div className="job-meta"><span>İlerleme {job.progress}% · {job.progressMessage ?? labels[job.status]}</span><span>Oluşturuldu {new Date(job.createdAt).toLocaleString("tr-TR")}</span>{job.startedAt && <span>Başladı {new Date(job.startedAt).toLocaleString("tr-TR")}</span>}{job.completedAt && <span>Bitti {new Date(job.completedAt).toLocaleString("tr-TR")}</span>}</div>
-        {job.workerId && <small>Worker: {job.workerId}</small>}{job.error && <p className="job-error">{job.error.message}</p>}<details className="job-details"><summary>Görev ayrıntıları</summary><code>{job.id}</code><span>Proje: {job.projectId}</span>{job.error && <span>Hata kodu: {job.error.code}</span>}</details>
+        <div className="job-title"><div><span className={`job-status status-${job.status}`}>{labels[job.status]}</span><h3>{job.name}</h3></div>{active && <button disabled={job.cancelRequested} onClick={() => void run(() => onCancel(job.id))}>{job.cancelRequested ? "İptal ediliyor…" : "İptal et"}</button>}{retryable && <button onClick={() => void run(() => onRetry(job.id))}>Yeniden dene</button>}</div>
+        <div className="job-meta"><span>{job.type === "geometry-generation" ? "Geometri üretimi" : job.type === "texture-generation" ? "Doku üretimi" : "Model kalite analizi"}</span>{job.retryOf && <span>Önceki deneme: {job.retryOf}</span>}</div>
+        {job.type === "geometry-generation" ? <><p className="job-meta">Aşama: {job.progressMessage ?? labels[job.status]}</p>{job.progress > 0 && <><div className="job-progress" role="progressbar" aria-label="Gerçek üretim ilerlemesi" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress}><span style={{ width: `${job.progress}%` }} /></div><p className="job-meta">Gerçek worker ilerlemesi: %{job.progress}</p></>}</> : <><div className="job-progress" role="progressbar" aria-label="Görev ilerlemesi" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress}><span style={{ width: `${job.progress}%` }} /></div><div className="job-meta"><span>İlerleme %{job.progress} · {job.progressMessage ?? labels[job.status]}</span></div></>}<div className="job-meta"><span>Oluşturuldu {new Date(job.createdAt).toLocaleString("tr-TR")}</span><span>Süre {jobDuration(job)}</span>{job.startedAt && <span>Başladı {new Date(job.startedAt).toLocaleString("tr-TR")}</span>}{job.completedAt && <span>Bitti {new Date(job.completedAt).toLocaleString("tr-TR")}</span>}</div>
+        {jobOutputs[job.id] && <details className="job-details"><summary>Oluşturulan GLB</summary><code>{jobOutputs[job.id]}</code></details>}{job.workerId && <small>Worker: {job.workerId}</small>}{job.error && <><p className="job-error">{job.error.message}</p><details className="job-details"><summary>Teknik hata ayrıntısı</summary><code>{job.error.code}</code></details></>}<details className="job-details"><summary>Görev ayrıntıları</summary><code>{job.id}</code><span>Proje: {job.projectId}</span></details>
       </article>;
     })}</div>}
     {jobs.some((job) => job.status === "queued") && <p className="muted">Uygulama yeniden başlatıldığında kaynak görselleri tekrar yetkilendirmeniz gerekebilir. Kuyruğu başlatmadan önce ilgili projeyi açıp görselleri yeniden seçin.</p>}
   </section>;
+}
+
+function jobDuration(job: JobSummary): string {
+  if (!job.startedAt) return job.status === "queued" ? "Henüz başlamadı" : "—";
+  const end = job.completedAt ? Date.parse(job.completedAt) : Date.now();
+  const seconds = Math.max(0, Math.floor((end - Date.parse(job.startedAt)) / 1000));
+  return `${Math.floor(seconds / 60)} dk ${seconds % 60} sn`;
 }
 
 function Olustur({
@@ -364,6 +425,12 @@ function Olustur({
   g,
   ekle,
   gorselSil,
+  imagePreviews,
+  generationJob,
+  generationLoadError,
+  generationLoadingMessage,
+  onViewportStatus,
+  projectSessionReady,
   uret,
   modeliOnayla,
   dokuUret,
@@ -374,6 +441,12 @@ function Olustur({
   g(v: Partial<Project>): void;
   ekle(k?: boolean): void;
   gorselSil(i: number): void;
+  imagePreviews: Record<string, string>;
+  generationJob?: JobSummary;
+  generationLoadError?: string;
+  generationLoadingMessage?: string;
+  onViewportStatus(status: 'idle' | 'loading' | 'loaded' | 'error'): void;
+  projectSessionReady: boolean;
   uret(): void;
   modeliOnayla(): void;
   dokuUret(): void;
@@ -421,15 +494,19 @@ function Olustur({
           <div className="panel-head">
             <h3>Kaynak görseller</h3>
             <span>
-              <button onClick={() => ekle()}>+ Görsel Ekle</button>
-              <button onClick={() => ekle(true)}>Klasör İçe Aktar</button>
+              <button disabled={!projectSessionReady} onClick={() => ekle()}>+ Görsel Ekle</button>
+              <button disabled={!projectSessionReady} onClick={() => ekle(true)}>Klasör İçe Aktar</button>
             </span>
           </div>
           <div className="dropzone" onClick={() => ekle()}>
             Görselleri buraya bırakın veya seçmek için tıklayın
             <br />
-            <small>JPG · PNG · WEBP · TIFF · BMP · RAW</small>
+              <small>JPG · PNG · WEBP · TIFF · BMP · en çok 100 MiB</small>
           </div>
+          {proje.sources[0] && <div className="card" aria-live="polite">
+            <h3>Seçilen görselin önizlemesi</h3>
+            {imagePreviews[proje.sources[0]] ? <img src={imagePreviews[proje.sources[0]]} alt="Seçilen kaynak görsel" style={{ display: "block", width: "100%", maxHeight: 240, objectFit: "contain", borderRadius: 8, background: "#10151d" }} /> : <p className="muted">Görseli önizlemek için dosya seçicisinden yeniden seçin.</p>}
+          </div>}
         {proje.sources.map((x, i) => (
           <div className="file" key={x}>
             ▧ <span>{x.split(/[/\\]/).pop()}</span>
@@ -518,12 +595,20 @@ function Olustur({
             Orijinal fotoğraf değişmez.
           </p>
         </section>
-        <button className="primary wide" onClick={uret}>
-          1. Tam 3B geometri üret
+        <button className="primary wide" disabled={!projectSessionReady || !motor?.ready || !proje.sources.length || generationJob?.status === "running" || generationJob?.status === "queued"} onClick={uret}>
+          {generationJob?.status === "running" ? "3B üretim çalışıyor" : generationJob?.status === "queued" ? "Üretim kuyruğa alındı" : "3B üretimini başlat"}
         </button>
+        {generationJob && <section className="card" aria-live="polite">
+          <h3>Üretim durumu</h3>
+          <p>{generationLoadError ? "Üretim tamamlandı ancak model yüklenemedi" : ({ queued: "Kuyrukta", running: "Hunyuan3D çalışıyor", completed: "GLB üretimi tamamlandı", failed: "Üretim başarısız", cancelled: "Üretim iptal edildi" } as const)[generationJob.status]}</p>
+          <p className="muted">Aşama: {generationJob.progressMessage ?? "Bekleniyor"}{generationJob.type === "geometry-generation" && generationJob.progress > 0 ? ` · gerçek ilerleme %${generationJob.progress}` : ""}</p>
+          <details><summary>Görev kimliği</summary><code>{generationJob.id}</code></details>
+          {generationJob.error && <p className="job-error">{generationJob.error.message} ({generationJob.error.code})</p>}
+          {generationLoadError && <p className="job-error">{generationLoadError}</p>}
+        </section>}
       </div>
       <div className="preview-area">
-        <Viewport modelPath={proje.generation?.texture?.glbPath ?? proje.generation?.glbPath} />
+        <Viewport modelPath={generationLoadingMessage ? undefined : proje.generation?.texture?.glbPath ?? proje.generation?.glbPath} projectAssetId={generationLoadingMessage ? undefined : proje.generation?.texture?.archiveAsset?.sha256 ?? proje.generation?.archiveAsset?.sha256} loadingMessage={generationLoadingMessage} errorMessage={generationLoadError} onStatus={onViewportStatus} />
         <section className="card engine">
           <span className={`badge ${motor?.ready ? "good" : "warn"}`}>
             {motor?.ready ? "HUNYUAN3D HAZIR" : "MOTOR HAZIR DEĞİL"}

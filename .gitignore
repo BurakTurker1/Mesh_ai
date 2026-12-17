@@ -8,4 +8,25 @@ library/
 backups/
 *.zip
 .env
+.env.*
+!.env.example
+!.env.*.example
 *.log
+
+# Python virtual environments, bytecode, and local caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.cache/
+
+# Downloaded model weights and interrupted downloads
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.partial
