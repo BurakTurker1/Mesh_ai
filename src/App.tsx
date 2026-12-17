@@ -82,11 +82,11 @@ export function App() {
           if (job.type === "geometry-generation" && result?.results?.[0]) {
             const first = result.results[0];
             if (first.glbPath) setJobOutputs((current) => ({ ...current, [job.id]: first.glbPath! }));
-            setProje((current) => current.projectId === job.projectId ? { ...current, generation: first, batchGenerations: result.results as NonNullable<Project["batchGenerations"]>, qualityReport: first.qualityReport, edits: [...current.edits, `v${current.edits.length + 1} Hunyuan3D görev sonucu`] } : current);
+            setProje((current) => current.projectId === job.projectId ? { ...current, generation: first, batchGenerations: result.results as NonNullable<Project["batchGenerations"]>, modelEdit: undefined, qualityReport: first.qualityReport, edits: [...current.edits, `v${current.edits.length + 1} Hunyuan3D görev sonucu`] } : current);
             setNot("Geometri görevi tamamlandı. İlk modeli inceleyip onaylayın.");
             appliedJobs.current.add(job.id);
           } else if (job.type === "texture-generation" && result?.texture) {
-            setProje((current) => current.projectId === job.projectId && current.generation ? { ...current, generation: { ...current.generation, texture: result.texture }, edits: [...current.edits, `v${current.edits.length + 1} Doku görevi sonucu`] } : current);
+            setProje((current) => current.projectId === job.projectId && current.generation ? { ...current, generation: { ...current.generation, texture: result.texture }, modelEdit: undefined, edits: [...current.edits, `v${current.edits.length + 1} Doku görevi sonucu`] } : current);
             setNot("Doku görevi tamamlandı.");
             appliedJobs.current.add(job.id);
           } else if (job.type === "model-quality") {
@@ -326,6 +326,8 @@ export function App() {
             generationLoadError={modelErrorMessage}
             generationLoadingMessage={modelLoadingMessage}
             onViewportStatus={setViewerStatus}
+            onModelEditChange={(modelEdit) => g({ modelEdit })}
+            onExportEditedModel={(bytes) => window.meshApi.exportEditedModel(proje, bytes)}
             projectSessionReady={projectSessionReady}
             uret={uret}
             modeliOnayla={modeliOnayla}
@@ -430,6 +432,8 @@ function Olustur({
   generationLoadError,
   generationLoadingMessage,
   onViewportStatus,
+  onModelEditChange,
+  onExportEditedModel,
   projectSessionReady,
   uret,
   modeliOnayla,
@@ -446,6 +450,8 @@ function Olustur({
   generationLoadError?: string;
   generationLoadingMessage?: string;
   onViewportStatus(status: 'idle' | 'loading' | 'loaded' | 'error'): void;
+  onModelEditChange(modelEdit: NonNullable<Project['modelEdit']>): void;
+  onExportEditedModel(bytes: Uint8Array): Promise<string | null>;
   projectSessionReady: boolean;
   uret(): void;
   modeliOnayla(): void;
@@ -608,7 +614,7 @@ function Olustur({
         </section>}
       </div>
       <div className="preview-area">
-        <Viewport modelPath={generationLoadingMessage ? undefined : proje.generation?.texture?.glbPath ?? proje.generation?.glbPath} projectAssetId={generationLoadingMessage ? undefined : proje.generation?.texture?.archiveAsset?.sha256 ?? proje.generation?.archiveAsset?.sha256} loadingMessage={generationLoadingMessage} errorMessage={generationLoadError} onStatus={onViewportStatus} />
+        <Viewport modelPath={generationLoadingMessage ? undefined : proje.generation?.texture?.glbPath ?? proje.generation?.glbPath} projectAssetId={generationLoadingMessage ? undefined : proje.generation?.texture?.archiveAsset?.sha256 ?? proje.generation?.archiveAsset?.sha256} editSource={proje.generation?.texture?.glbPath ?? proje.generation?.glbPath} editSessionId={proje.projectId} modelEdit={proje.modelEdit} onEditChange={onModelEditChange} onExportModel={onExportEditedModel} loadingMessage={generationLoadingMessage} errorMessage={generationLoadError} onStatus={onViewportStatus} />
         <section className="card engine">
           <span className={`badge ${motor?.ready ? "good" : "warn"}`}>
             {motor?.ready ? "HUNYUAN3D HAZIR" : "MOTOR HAZIR DEĞİL"}
@@ -684,7 +690,7 @@ function Kutuphane({
           </button>
         </span>
       </div>
-      {secili && <Viewport modelPath={secili.modelPath} />}
+      {secili && <Viewport modelPath={secili.modelPath} editable={false} />}
       <div className="asset-grid">
         {varliklar.map((x) => (
           <button className={`asset-card ${secili?.id === x.id ? "active" : ""}`} key={x.id} onClick={() => setSecili(x)}>

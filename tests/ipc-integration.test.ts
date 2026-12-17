@@ -6,6 +6,7 @@ import { createJobResultIpcHandler, createScopedJobCreateIpcHandler, createScope
 import { registerSecureIpcHandler, type InvokeListener } from '../electron/secure-ipc';
 import { isTrustedIpcSender } from '../electron/security';
 import { validateJobRequest } from '../electron/job-validation';
+import { assertEditedGlbChunkPayload } from '../electron/export-stream';
 
 class FakeIpcMain {
   readonly handlers = new Map<string, InvokeListener>();
@@ -31,6 +32,14 @@ function register(ipc: FakeIpcMain, channel: string, callback: (event: IpcMainIn
 }
 
 describe('registered secure IPC integration', () => {
+  it('permits only bounded GLB binary chunks through its channel-specific payload validator', async () => {
+    const ipc = new FakeIpcMain();
+    registerSecureIpcHandler(ipc, 'project:export-edited:chunk', (_event, id, offset, chunk) => ({ id, offset, size: (chunk as Uint8Array).byteLength }), () => undefined, assertEditedGlbChunkPayload);
+    const data = new Uint8Array(256 * 1024);
+    await expect(ipc.invoke('project:export-edited:chunk', event(), 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 0, data)).resolves.toEqual({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', offset: 0, size: data.byteLength });
+    await expect(ipc.invoke('project:export-edited:chunk', event(), 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 0, new Uint8Array(256 * 1024 + 1))).rejects.toThrow(/geçersiz/);
+  });
+
   it('runs the production registration wrapper for trusted main-frame requests and rejects sender/origin violations', async () => {
     const ipc = new FakeIpcMain();
     register(ipc, 'echo', (_event, value) => value);

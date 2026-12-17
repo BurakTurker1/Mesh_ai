@@ -32,6 +32,42 @@ function validateGeneration(value: unknown): void {
   }
 }
 
+function validateModelEdit(value: unknown, project: Record<string, unknown>): void {
+  if (!isRecord(value) || typeof value.source !== 'string' || value.source.length < 1 || value.source.length > 4096 || !isRecord(value.transform)) throw new Error('Model düzenleme verisi geçersiz.');
+  const transform = value.transform;
+  const parts = ['position', 'rotation', 'scale'] as const;
+  for (const part of parts) {
+    const vector = transform[part];
+    if (!Array.isArray(vector) || vector.length !== 3 || !vector.every((component) => typeof component === 'number' && Number.isFinite(component))) throw new Error('Model dönüşüm verisi geçersiz.');
+  }
+  const position = transform.position as number[];
+  const rotation = transform.rotation as number[];
+  const scale = transform.scale as number[];
+  if (position.some((component) => Math.abs(component) > 1_000_000)
+    || rotation.some((component) => Math.abs(component) > Math.PI * 1000)
+    || scale.some((component) => component < 0.001 || component > 10_000)) throw new Error('Model dönüşüm sınırları geçersiz.');
+  if (value.materials !== undefined) {
+    if (!Array.isArray(value.materials) || value.materials.length > 256) throw new Error('Materyal düzenleme listesi geçersiz.');
+    const seen = new Set<string>();
+    for (const item of value.materials) {
+      if (!isRecord(item) || typeof item.materialId !== 'string' || !/^material-\d+$/.test(item.materialId) || seen.has(item.materialId)
+        || typeof item.name !== 'string' || item.name.length > 128 || typeof item.baseColor !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(item.baseColor)
+        || typeof item.roughness !== 'number' || !Number.isFinite(item.roughness) || item.roughness < 0 || item.roughness > 1
+        || typeof item.metalness !== 'number' || !Number.isFinite(item.metalness) || item.metalness < 0 || item.metalness > 1
+        || typeof item.opacity !== 'number' || !Number.isFinite(item.opacity) || item.opacity < 0 || item.opacity > 1) throw new Error('Materyal düzenleme değeri geçersiz.');
+      seen.add(item.materialId);
+    }
+  }
+
+  const generations = [project.generation, ...(Array.isArray(project.batchGenerations) ? project.batchGenerations : [])].filter(isRecord);
+  const sources = generations.flatMap((generation) => {
+    const texture = isRecord(generation.texture) ? generation.texture : undefined;
+    const assets = [generation.archiveAsset, texture?.archiveAsset].filter(isRecord);
+    return [generation.glbPath, texture?.glbPath, ...assets.map((asset) => asset.sha256)].filter((source): source is string => typeof source === 'string');
+  });
+  if (!sources.includes(value.source)) throw new Error('Model düzenlemesi proje model kaynağıyla eşleşmiyor.');
+}
+
 export function validateProcessArguments(args: unknown): asserts args is string[] {
   if (!Array.isArray(args) || args.length > 32 || !args.every((arg) => typeof arg === 'string' && arg.length <= 32 * 1024 && !arg.includes('\0')) || Buffer.byteLength(JSON.stringify(args), 'utf8') > MAX_PROCESS_ARGUMENT_BYTES) throw new Error('Alt süreç argümanları geçersiz veya çok büyük.');
 }
@@ -77,6 +113,7 @@ export function validateProject(value: unknown): asserts value is {
   if (value.generation !== undefined) validateGeneration(value.generation);
   if (value.batchGenerations !== undefined && (!Array.isArray(value.batchGenerations) || value.batchGenerations.length > 500)) throw new Error('Toplu üretim kayıtları geçersiz.');
   if (Array.isArray(value.batchGenerations)) value.batchGenerations.forEach(validateGeneration);
+  if (value.modelEdit !== undefined) validateModelEdit(value.modelEdit, value);
 }
 
 export function isWithin(parent: string, candidate: string): boolean {

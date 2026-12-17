@@ -1,8 +1,8 @@
 # Mesh AI
 
-Mesh AI, Windows üzerinde yerel çalışan yapay zekâ destekli bir 3B üretim ve kalite kontrol masaüstü uygulamasıdır. M06 generation entegrasyonu tamamlanmıştır; gerçek image-to-3D üretimi Hunyuan3D-2mini Turbo'nun shape-only pipeline'ını kullanır.
+Mesh AI, Windows üzerinde yerel çalışan yapay zekâ destekli bir 3B üretim, düzenleme ve kalite kontrol masaüstü uygulamasıdır. Gerçek image-to-3D üretimi Hunyuan3D-2mini Turbo'nun shape-only pipeline'ını kullanır. M07'nin temel düzenleme ve GLB dışa aktarma akışları uygulanmış ve otomatik testlerle doğrulanmıştır; tam masaüstü etkileşim doğrulaması hâlâ gereklidir.
 
-> M06 tamamlandı. Sonraki planlanan aşama M07 — Model Editing & Export'tur. M07 kapsamındaki mesh düzenleme ve ek dışa aktarma iş akışları bu sürümde tamamlanmış özellikler olarak sunulmaz.
+> M07 özellikleri otomatik doğrulama kapsamındadır. Native Electron üzerinde gerçek modelle Undo/Redo, materyal düzenleme, `.my3d` yeniden açma ve düzenlenmiş GLB kaydetme akışları henüz uçtan uca masaüstünde doğrulanmamıştır.
 
 ## Özellikler
 
@@ -12,12 +12,16 @@ Mesh AI, Windows üzerinde yerel çalışan yapay zekâ destekli bir 3B üretim 
 - JobManager/WorkerManager üzerinden kalıcı generation işleri; gerçek worker aşaması ve progress bilgisi, queued/running/completed/failed/cancelled durumları, cancel ve eski işi koruyan yeni Job ID'li generation retry.
 - Üretilen GLB'yi güvenli main-process erişimiyle Three.js GLTFLoader viewport'unda görüntüleme.
 - Sürümlü `.my3d` v2 proje arşivi; GLB proje içine gömülür, proje yeniden açılınca yeniden yüklenir.
+- GLB modelinde X/Y/Z taşıma, döndürme ve ölçekleme; sayısal transform alanları, Reset ve ortak Undo/Redo geçmişi.
+- Mesh'lerin kullandığı temel `MeshStandardMaterial` / `MeshPhysicalMaterial` materyallerinde Base Color, roughness, metalness, opacity ve materyal adı düzenleme.
+- Düzenlenmiş Three.js model root'unu GLB olarak dışa aktarma; GLTFExporter çıktısı GLTFLoader ile round-trip test edilir.
 - M04 Quality Control: desteklenen GLB 2 alt kümesinde geometri, topoloji, normal, UV varlığı ve temel materyal/texture referans analizi; proje kapsamına bağlı kalıcı analiz job'ları.
+- M06 güvenli native dosya seçim ve GLB erişimi, main-process proje oturumu doğrulaması, `.my3d` v2 arşivleme ve kontrollü dosya yazımı.
 - Türkçe arayüz ve yerel öncelikli iş akışı.
 
 ## Üretim kapsamı ve sınırlamalar
 
-Hunyuan entegrasyonu bu aşamada shape-only geometri üretir. Kaynak fotoğraf mesh'e texture olarak uygulanmaz; UV unwrap, profesyonel PBR texture üretimi, mesh düzenleme ve M07 export iş akışları bu tamamlanmış M06 kapsamına dahil değildir.
+Hunyuan entegrasyonu shape-only geometri üretir. Kaynak fotoğraf mesh'e texture olarak uygulanmaz; UV unwrap ve texture painting bu sürümde yoktur. M07 materyal düzenleme temel PBR alanlarıyla sınırlıdır; gelişmiş shader, texture/UV düzenleme ve node tabanlı materyaller desteklenmez. GLB export, düzenlenebilir model root'unu ve Three.js GLTFExporter tarafından desteklenen özellikleri içerir.
 
 M04 Quality Control analiz ve raporlama sağlar; mesh'i otomatik onarmaz ve üretim kalitesini tek başına garanti etmez. Analiz kapsamı genel amaçlı her glTF/OBJ/STL dosya kombinasyonunu desteklediği anlamına gelmez; GLB 2 alt kümesi ve bilinen parser sınırlamaları için [M04 belgesine](docs/QUALITY_CONTROL.md) bakın.
 
@@ -78,7 +82,11 @@ npm run build
 git diff --check
 ```
 
-M06 final doğrulamasında typecheck/build geçti; test paketi 138 geçti, 4 atlandı, 0 başarısız oldu. Skip'ler opt-in gerçek inference testi ve Windows link izni isteyen senaryolardır. Gerçek Windows UI üretimi, GLB doğrulaması, `.my3d` save/reopen ve VRAM ölçümü için [M06-03-R1 Final Verification](docs/M06_03_R1_FINAL_VERIFICATION.md) raporuna bakın. Generation uygulaması ve UI akışı [M06-03 raporunda](docs/M06_03_GENERATION_WORKFLOW_UX.md) açıklanır; R1 sonradan tamamlanan son doğrulamayı belgeler.
+Son doğrulamada `npm run typecheck`, M07 odaklı 8 test dosyasındaki 54 test, tam `npm test` paketi ve `npm run build` başarılı oldu. Tam paket: 21 dosya geçti, 1 dosya atlandı; 176 test geçti, 4 test atlandı. Skip'ler gerçek Hunyuan GPU inference için opt-in test ve Windows dosya sistemi link izinlerine bağlı testlerdir. Build'de Vite ana JavaScript chunk'ı 500 kB uyarı sınırını aştı (yaklaşık 906 kB minify edilmiş); build başarılıdır.
+
+Native Windows raporlarında Electron/React/Three.js penceresinin açıldığı bir oturum kaydedilmiştir. Ancak transform düzenleme, M07-04/05 geçmiş ve materyal işlemleri, düzenlenmiş GLB save dialog/IPC ve kaydedilen GLB'nin uygulamada yeniden açılması gerçek masaüstünde tamamlanmış uçtan uca şekilde doğrulanmamıştır. Otomatik testler masaüstü doğrulamasının yerine geçmez. Geçmiş raporlar ve kabul ayrıntıları [M07 genel denetiminde](docs/M07_FINAL_REVIEW.md) listelenir.
+
+M06 gerçek üretim, GLB mesh doğrulaması, `.my3d` save/reopen ve VRAM ölçümü için [M06-03-R1 Final Verification](docs/M06_03_R1_FINAL_VERIFICATION.md) raporuna bakın. Generation uygulaması ve UI akışı [M06-03 raporunda](docs/M06_03_GENERATION_WORKFLOW_UX.md) açıklanır.
 
 ## M06 dokümantasyonu
 
@@ -88,6 +96,11 @@ M06 final doğrulamasında typecheck/build geçti; test paketi 138 geçti, 4 atl
 - [M06-02 R3 Windows runtime recovery](docs/M06_02_R3_RUNTIME_RECOVERY.md)
 - [M06-03 Generation Workflow & UX](docs/M06_03_GENERATION_WORKFLOW_UX.md)
 - [M06-03-R1 Final Verification](docs/M06_03_R1_FINAL_VERIFICATION.md)
+- [M07 genel denetimi ve doğrulaması](docs/M07_FINAL_REVIEW.md)
+- [M07-01 mimari denetimi](docs/M07_01_ARCHITECTURE_AUDIT.md)
+- [M07-04 Undo / Redo](docs/M07_04_UNDO_REDO.md)
+- [M07-05 materyal düzenleme](docs/M07_05_MATERIAL_EDITING.md)
+- [M07-06 düzenlenmiş GLB dışa aktarma](docs/M07_06_EDITED_GLB_EXPORT.md)
 
 ## Yerel dosyalar
 

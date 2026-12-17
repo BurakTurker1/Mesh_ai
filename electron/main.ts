@@ -27,6 +27,7 @@ import { ProjectOwnershipRepository } from './project-ownership';
 import { registerSecureIpcHandler } from './secure-ipc';
 import { buildContentSecurityPolicy } from './content-security-policy';
 import { createRendererCloseGuard } from './renderer-close';
+import { abortGlbExport, appendGlbExportChunk, assertEditedGlbChunkPayload, beginGlbExport, finishGlbExport, type GlbExportStream } from './export-stream';
 
 
 type ProjectPayload = Project;
@@ -45,6 +46,7 @@ const imagePreviewCache = new Map<string, { size: number; mtimeMs: number; dataU
 let activeProjectPath: string | null = null;
 let activeProjectId: string | null = null;
 let activeProjectScopeId: string | null = null;
+const editedGlbExports = new Map<string, { owner: number; stream: GlbExportStream; timer: NodeJS.Timeout }>();
 let allowWindowClose = false;
 let mainWindow: BrowserWindow | null = null;
 let jobManager: JobManager | null = null;
@@ -96,6 +98,9 @@ function installCsp(): void { session.defaultSession.webRequest.onHeadersReceive
 
 function handle(channel: string, callback: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown): void {
   registerSecureIpcHandler(ipcMain, channel, callback, assertTrustedSender);
+}
+function handleEditedGlbChunk(channel: string, callback: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown): void {
+  registerSecureIpcHandler(ipcMain, channel, callback, assertTrustedSender, assertEditedGlbChunkPayload);
 }
 function noArgs(args: unknown[]): void { if (args.length !== 0) throw new Error('Bu işlem ek veri kabul etmiyor.'); }
 
@@ -597,6 +602,39 @@ if (hasSingleInstanceLock) app.whenReady().then(() => {
   handle('app:close-request-ack', (_event, ...args) => { noArgs(args); closeGuard?.acknowledge(); });
   handle('app:approve-window-close', (_event, ...args) => { noArgs(args); closeGuard?.approve(); });
   handle('project:export', (_event, payload) => exportGeneratedModel(requireProject(payload)));
+  handle('project:export-edited:begin', async (event, payload) => {
+    const project = requireProject(payload);
+    if (!project.generation?.glbPath || project.projectId !== activeProjectId) throw new Error('Düzenlenmiş model için açık proje bulunamadı.');
+    if (editedGlbExports.size >= 2) throw new Error('Eşzamanlı GLB dışa aktarma sınırına ulaşıldı.');
+    const result = await dialog.showSaveDialog({ defaultPath: `${project.metadata.name || 'mesh'}-duzenlenmis.glb`, properties: ['showOverwriteConfirmation'], filters: [{ name: 'GLB model', extensions: ['glb'] }] });
+    if (result.canceled || !result.filePath) return null;
+    const id = randomUUID();
+    const stream = beginGlbExport(result.filePath);
+    const timer = setTimeout(() => { const pending = editedGlbExports.get(id); if (pending) { abortGlbExport(pending.stream); editedGlbExports.delete(id); } }, 5 * 60_000);
+    timer.unref();
+    editedGlbExports.set(id, { owner: event.sender.id, stream, timer });
+    return id;
+  });
+  handleEditedGlbChunk('project:export-edited:chunk', (event, id, offset, chunk) => {
+    if (typeof id !== 'string' || !Number.isSafeInteger(offset) || !(chunk instanceof Uint8Array)) throw new Error('GLB aktarım isteği geçersiz.');
+    const pending = editedGlbExports.get(id);
+    if (!pending || pending.owner !== event.sender.id) throw new Error('GLB aktarım oturumu bulunamadı.');
+    appendGlbExportChunk(pending.stream, offset as number, chunk);
+    return pending.stream.size;
+  });
+  handle('project:export-edited:finish', (event, id) => {
+    if (typeof id !== 'string') throw new Error('GLB aktarım kimliği geçersiz.');
+    const pending = editedGlbExports.get(id);
+    if (!pending || pending.owner !== event.sender.id) throw new Error('GLB aktarım oturumu bulunamadı.');
+    clearTimeout(pending.timer);
+    editedGlbExports.delete(id);
+    return finishGlbExport(pending.stream);
+  });
+  handle('project:export-edited:abort', (event, id) => {
+    if (typeof id !== 'string') return;
+    const pending = editedGlbExports.get(id);
+    if (pending?.owner === event.sender.id) { clearTimeout(pending.timer); abortGlbExport(pending.stream); editedGlbExports.delete(id); }
+  });
   handle('library:add', (_event, payload) => addToLibrary(requireProject(payload)));
   handle('library:list', (_event, ...args) => { noArgs(args); return listLibrary(); });
   // Send a cloneable typed array rather than Node's Buffer object. Buffer can be

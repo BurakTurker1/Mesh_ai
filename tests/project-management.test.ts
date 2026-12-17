@@ -106,6 +106,36 @@ describe('project lifecycle', () => {
     expect(hasUnsavedChanges({ ...project, metadata: { ...project.metadata, name: 'Edited' } }, saved)).toBe(true);
   });
 
+  it('persists the active model transform in the existing v2 project and restores it on reopen', () => {
+    const directory = tempDirectory();
+    const source = path.join(directory, 'editable.glb');
+    const bytes = Buffer.alloc(20);
+    bytes.write('glTF', 0, 'ascii'); bytes.writeUInt32LE(2, 4); bytes.writeUInt32LE(20, 8);
+    fs.writeFileSync(source, bytes);
+    const file = path.join(directory, 'editable.my3d');
+    const project = createNewProject('Editable', '0.4.0');
+    project.generation = { output: directory, glbPath: source, generatedAt: '2026-12-17T00:00:00.000Z', engine: 'hunyuan3d' };
+    project.modelEdit = {
+      source,
+      transform: { position: [1.25, -2, 3], rotation: [0.1, Math.PI / 4, -0.25], scale: [1.5, 2, 0.75] },
+      materials: [{ materialId: 'material-0', name: 'Edited Clay', baseColor: '#9b5731', roughness: 0.42, metalness: 0.23, opacity: 0.68 }],
+    };
+
+    saveProjectFile(file, project, '0.4.0', undefined, (glbPath) => fs.readFileSync(glbPath));
+    const reopened = openProjectFile(file, '0.4.0').project;
+
+    expect(reopened.formatVersion).toBe(2);
+    expect(reopened.generation?.archiveAsset?.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(reopened.modelEdit).toEqual(project.modelEdit);
+    expect(readProjectAssetFile(file, reopened.generation!.archiveAsset!.sha256)).toEqual(bytes);
+  });
+
+  it('rejects a saved transform that is not bound to a project model', () => {
+    const project = createNewProject('Unbound edit', '0.4.0');
+    project.modelEdit = { source: 'C:\\outside\\other.glb', transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] } };
+    expect(() => validateProject(project)).toThrow(/model kaynağıyla eşleşmiyor/);
+  });
+
   it('embeds and reloads the real R4 GLB after moving the project archive', () => {
     const source = path.resolve('runtime/hunyuan3d/test-output/blue-ceramic-vase.glb');
     if (!fs.existsSync(source)) return;

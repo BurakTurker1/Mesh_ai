@@ -40,6 +40,23 @@ const meshApi = {
     return () => ipcRenderer.removeListener('app:request-close', listener);
   },
   exportProject: (project: Project) => ipcRenderer.invoke('project:export', project),
+  exportEditedModel: async (project: Project, bytes: Uint8Array) => {
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength < 12 || bytes.byteLength > 512 * 1024 * 1024) throw new Error('Dışa aktarılacak GLB boş veya 512 MB sınırını aşıyor.');
+    const id = await ipcRenderer.invoke('project:export-edited:begin', project) as string | null;
+    if (!id) return null;
+    try {
+      const chunkSize = 256 * 1024;
+      for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
+        const chunk = bytes.slice(offset, Math.min(offset + chunkSize, bytes.byteLength));
+        const received = await ipcRenderer.invoke('project:export-edited:chunk', id, offset, chunk);
+        if (received !== offset + chunk.byteLength) throw new Error('GLB aktarımında parça sırası doğrulanamadı.');
+      }
+      return await ipcRenderer.invoke('project:export-edited:finish', id) as string;
+    } catch (error) {
+      await ipcRenderer.invoke('project:export-edited:abort', id).catch(() => undefined);
+      throw error;
+    }
+  },
   libraryAdd: (project: Project) => ipcRenderer.invoke('library:add', project),
   libraryList: () => ipcRenderer.invoke('library:list'),
   readModel: (filePath: string) => ipcRenderer.invoke('model:read', filePath),

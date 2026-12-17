@@ -10,11 +10,12 @@ export function registerSecureIpcHandler(
   channel: string,
   callback: InvokeCallback,
   assertSender: (event: IpcMainInvokeEvent) => void,
+  validatePayload: (args: unknown[]) => void = (args) => assertPayloadSize(args),
 ): void {
   ipc.handle(channel, async (event, ...args) => {
     try {
       assertSender(event);
-      assertPayloadSize(args);
+      validatePayload(args);
       return await callback(event, ...args);
     } catch (error) {
       const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as NodeJS.ErrnoException).code) : '';
