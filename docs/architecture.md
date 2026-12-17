@@ -6,11 +6,11 @@ The application is local-first. The main process owns OS access, file dialogs, `
 
 ## Modules
 
-- **UI:** React workspace pages: dashboard, creation, library, jobs, and settings.
-- **Project system:** `.my3d` is a versioned ZIP container with `project.json`, source references, mesh, textures, history, checkpoints, and export folders.
+- **UI:** React workspace with creation, library, and quality views plus project lifecycle controls and recent projects.
+- **Project system:** `.my3d` is a versioned ZIP container with `project.json`; the main process validates the archive, tracks the active path, and keeps recent project metadata in Electron `userData`. See `project-format.md` for the fields currently supported.
 - **AI engines:** adapters are deliberately separate from UI. A production engine must declare its model path, license, hardware needs, and availability. Until installed, the UI reports *Engine unavailable*; it never presents mock geometry as AI output.
 - **Viewport:** Three.js owns orbit, pan, zoom, grid, material lighting, and mesh statistics. It will accept generated GLB/GLTF assets from an engine adapter.
-- **Library and metadata:** binary assets belong on the filesystem/container; future index data belongs in SQLite rather than a binary database column.
+- **Library and metadata:** binary assets belong on the filesystem/container. The current library index is `library/index.json`; SQLite is not currently used.
 
 ## Why this stack
 
