@@ -84,7 +84,12 @@ Gerçek Electron masaüstünde 1–13 arasındaki tüm UI işlemleri bu görevde
 
 ## Commit ve push bilgisi
 
-Release koşulları (typecheck/test/build/diff geçmesi ve Critical/High bulgu kalmaması) sağlandığında yalnız M07 kodu/testi/dokümanları ile README stage edilecektir. M00 notları ve başlangıçta kirli olan M04 QC testi dışarıda tutulacaktır. Commit/push tamamlandıktan sonra commit hash, remote branch ve bitiş çalışma ağacı bu rapora eklenerek rapor güncellemesi ayrı docs commit'i olarak gönderilecektir.
+Release koşulları (typecheck/test/build/diff geçmesi ve Critical/High bulgu kalmaması) sağlandı. Yalnız README, M07 kaynak kodu/testleri ve M07 dokümanları stage edildi; M00 notları ve başlangıçta kirli olan M04 QC testi dışarıda tutuldu.
+
+- M07 release commit: `7b490e69f34efbef65fca7f1ccf85c9b176576d9` — `feat(m07): model düzenleme ve GLB dışa aktarma`.
+- Push: başarılı; force kullanılmadı. `origin` / `https://github.com/BurakTurker1/Mesh_ai.git`, branch `feature/m04-quality-control`.
+- Push öncesinde remote tip `667cd532ff4be35095f4b65b98b7421c45fb911a` idi; M07 commit'i fast-forward ile gönderildi. Push sonrasında `git ls-remote` remote branch'in `7b490e69f34efbef65fca7f1ccf85c9b176576d9` olduğunu doğruladı.
+- Raporun bu release hash/push ayrıntılarını içeren son güncellemesi release commit'inden sonra yapıldığı için ayrı bir dokümantasyon commit'i olarak gönderilecektir.
 
 ## Kalan masaüstü doğrulaması
 
