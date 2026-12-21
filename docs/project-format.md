@@ -9,7 +9,7 @@
 - `applicationVersion`: Mesh AI version that last saved the document.
 - `metadata`: project `name`, `createdAt`, and `updatedAt` (modified date).
 - `sceneData`: reserved `{ version: 1, objects: [] }` placeholder. Mesh scene editing is not implemented; non-empty scene object lists are rejected rather than treated as supported.
-- Project settings are the existing `generationMode`, `quality`, `polygonTarget`, `textureMode`, `scale`, `training`, and `focus` values.
+- Project settings are the existing `generationMode`, `quality`, `polygonTarget`, `textureMode`, optional `uvResolution` (512, 1024, or 2048; defaults to 1024 for older projects), `scale`, `training`, and `focus` values.
 - Asset references are the existing `sources`, `generation`, and `batchGenerations` fields. Source images are references only; they are not copied into the project container.
 - `edits`, `engine`, `material`, and `qualityReport` retain the existing application fields when present.
 

@@ -17,6 +17,7 @@ export function createProjectDocument(name: string, projectId: string, applicati
     quality: 'High',
     polygonTarget: 250000,
     textureMode: 'PBR / Realistic Texture',
+    uvResolution: 1024,
     scale: { value: 82, unit: 'cm', confidence: 61 },
     edits: ['v1 İlk proje'],
     engine: { id: 'hunyuan3d', status: 'unavailable' },

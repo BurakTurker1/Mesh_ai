@@ -10,6 +10,7 @@ const meshApi = {
   textureStatus: () => ipcRenderer.invoke('engine:texture-status'),
   jobs: () => ipcRenderer.invoke('jobs:list') as Promise<JobSummary[]>,
   jobResult: (id: string) => ipcRenderer.invoke('jobs:result', id) as Promise<unknown>,
+  readGeneratedTexture: (id: string, role: 'base-color' | 'metallic-roughness' | 'normal') => ipcRenderer.invoke('textures:read-generated', id, role) as Promise<{ bytes: Uint8Array; width: number; height: number; byteSize: number }>,
   createJob: (type: Exclude<JobType, 'model-quality'>, project: Project) => ipcRenderer.invoke('jobs:create', type, project) as Promise<JobSummary>,
   qualityAssets: () => ipcRenderer.invoke('quality:assets'),
   createQualityJob: (assetId: string, analysisProfile: 'default-v1' = 'default-v1', analyzerVersion = QUALITY_ANALYZER_VERSION) => ipcRenderer.invoke('quality:create', { assetId, analysisProfile, analyzerVersion }) as Promise<JobSummary>,
@@ -61,6 +62,7 @@ const meshApi = {
   libraryList: () => ipcRenderer.invoke('library:list'),
   readModel: (filePath: string) => ipcRenderer.invoke('model:read', filePath),
   readProjectAsset: (assetId: string) => ipcRenderer.invoke('project:read-asset', assetId) as Promise<Uint8Array>,
+  readProjectTexture: (assetId: string, role: 'base-color' | 'metallic-roughness' | 'normal') => ipcRenderer.invoke('project:read-texture', assetId, role) as Promise<{ bytes: Uint8Array; width: number; height: number; byteSize: number }>,
 } satisfies Window['meshApi'];
 
 contextBridge.exposeInMainWorld('meshApi', meshApi);

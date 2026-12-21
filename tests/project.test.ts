@@ -1,2 +1,10 @@
 import { describe, expect, it } from 'vitest';
-describe('project format invariants', () => { it('uses a versioned project document', () => { const project = { formatVersion: 1, metadata: { name: 'Chair' }, sources: [] }; expect(project.formatVersion).toBe(1); expect(project.metadata.name).toBe('Chair'); }); });
+import { createProjectDocument } from '../src/project-core';
+describe('project format invariants', () => {
+  it('uses a versioned project document with the default UV atlas resolution', () => {
+    const project = createProjectDocument('Chair', 'project-identifier-123', '0.3.0');
+    expect(project.formatVersion).toBe(2);
+    expect(project.metadata.name).toBe('Chair');
+    expect(project.uvResolution).toBe(1024);
+  });
+});

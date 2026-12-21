@@ -1,6 +1,6 @@
 # Mesh AI
 
-Mesh AI, Windows üzerinde yerel çalışan yapay zekâ destekli bir 3B üretim, düzenleme ve kalite kontrol masaüstü uygulamasıdır. Gerçek image-to-3D üretimi Hunyuan3D-2mini Turbo'nun shape-only pipeline'ını kullanır. M07'nin temel düzenleme ve GLB dışa aktarma akışları uygulanmış ve otomatik testlerle doğrulanmıştır; tam masaüstü etkileşim doğrulaması hâlâ gereklidir.
+Mesh AI, Windows üzerinde yerel çalışan yapay zekâ destekli bir 3B üretim, düzenleme ve kalite kontrol masaüstü uygulamasıdır. Gerçek image-to-3D üretimi Hunyuan3D-2mini Turbo'nun shape-only pipeline'ını kullanır. M07 temel model düzenleme ve GLB dışa aktarma, M08 ise CPU tabanlı UV ve deterministik PBR texture pipeline'ı sağlar. Otomatik testler geçmiştir; tam M08 Electron masaüstü akışı bu ortamda doğrulanamamıştır.
 
 > M07 özellikleri otomatik doğrulama kapsamındadır. Native Electron üzerinde gerçek modelle Undo/Redo, materyal düzenleme, `.my3d` yeniden açma ve düzenlenmiş GLB kaydetme akışları henüz uçtan uca masaüstünde doğrulanmamıştır.
 
@@ -15,13 +15,18 @@ Mesh AI, Windows üzerinde yerel çalışan yapay zekâ destekli bir 3B üretim,
 - GLB modelinde X/Y/Z taşıma, döndürme ve ölçekleme; sayısal transform alanları, Reset ve ortak Undo/Redo geçmişi.
 - Mesh'lerin kullandığı temel `MeshStandardMaterial` / `MeshPhysicalMaterial` materyallerinde Base Color, roughness, metalness, opacity ve materyal adı düzenleme.
 - Düzenlenmiş Three.js model root'unu GLB olarak dışa aktarma; GLTFExporter çıktısı GLTFLoader ile round-trip test edilir.
+- xatlas ile CPU tabanlı UV atlas üretimi; 512, 1024 ve 2048 çözünürlük seçenekleri.
+- Vertex color, materyal Base Color ve desteklenen mevcut kaynak texture'lardan deterministik Base Color bake.
+- glTF packed Metallic-Roughness haritası ve mevcut vertex normal'larını temsil eden tangent-space Normal Map; map'lerin GLB'ye gömülmesi ve `.my3d` v2 içinde taşınması.
+- Texture Editor'da Base Color, Metallic-Roughness ve Normal map önizlemesi, 3B preview, çözünürlük/padding ayarı ve bake job'larını yeniden çalıştırma/iptal etme.
+- M08 dilation bellek iyileştirmesi: deterministik 2048 fixture ölçümünde aynı RGBA çıktı ile daha düşük working set; ölçüm gerçek R4 büyük mesh performansını temsil etmez.
 - M04 Quality Control: desteklenen GLB 2 alt kümesinde geometri, topoloji, normal, UV varlığı ve temel materyal/texture referans analizi; proje kapsamına bağlı kalıcı analiz job'ları.
 - M06 güvenli native dosya seçim ve GLB erişimi, main-process proje oturumu doğrulaması, `.my3d` v2 arşivleme ve kontrollü dosya yazımı.
 - Türkçe arayüz ve yerel öncelikli iş akışı.
 
 ## Üretim kapsamı ve sınırlamalar
 
-Hunyuan entegrasyonu shape-only geometri üretir. Kaynak fotoğraf mesh'e texture olarak uygulanmaz; UV unwrap ve texture painting bu sürümde yoktur. M07 materyal düzenleme temel PBR alanlarıyla sınırlıdır; gelişmiş shader, texture/UV düzenleme ve node tabanlı materyaller desteklenmez. GLB export, düzenlenebilir model root'unu ve Three.js GLTFExporter tarafından desteklenen özellikleri içerir.
+Hunyuan entegrasyonu shape-only geometri üretir; kaynak fotoğraftan AI texture/paint üretmez. M08 Base Color bake mevcut vertex/material renklerini ve desteklenen kaynak texture örneklerini UV atlasına aktarır. Metallic-Roughness map materyal faktörlerinden paketlenir. Normal map mevcut vertex normal'larını temsil eder; yeni yüzey detayı üretmez. Ambient Occlusion bake, texture painting, AI texture generation, gelişmiş shader ve node tabanlı materyaller desteklenmez. Texture pipeline CPU kullanır; GPU hızlandırma yoktur. R4 boyutundaki (yaklaşık 1,13 milyon vertex / 2,26 milyon yüz) modelde UV unwrap/bake tamamlanmış değildir ve büyük model desteği doğrulanmamıştır. GLB export ve `.my3d` persistence otomatik GLTFLoader/fixture testlerinden geçmiştir; M08-08'de gerçek masaüstü açılış ve texture akışı doğrulanamamıştır.
 
 M04 Quality Control analiz ve raporlama sağlar; mesh'i otomatik onarmaz ve üretim kalitesini tek başına garanti etmez. Analiz kapsamı genel amaçlı her glTF/OBJ/STL dosya kombinasyonunu desteklediği anlamına gelmez; GLB 2 alt kümesi ve bilinen parser sınırlamaları için [M04 belgesine](docs/QUALITY_CONTROL.md) bakın.
 
@@ -82,7 +87,7 @@ npm run build
 git diff --check
 ```
 
-Son doğrulamada `npm run typecheck`, M07 odaklı 8 test dosyasındaki 54 test, tam `npm test` paketi ve `npm run build` başarılı oldu. Tam paket: 21 dosya geçti, 1 dosya atlandı; 176 test geçti, 4 test atlandı. Skip'ler gerçek Hunyuan GPU inference için opt-in test ve Windows dosya sistemi link izinlerine bağlı testlerdir. Build'de Vite ana JavaScript chunk'ı 500 kB uyarı sınırını aştı (yaklaşık 906 kB minify edilmiş); build başarılıdır.
+M08-08 doğrulamasında `npm run typecheck`, UV/Base Color/PBR/persistence/parity hedefli testler ve `npm run build` başarılı oldu. Tam test paketi: 28 dosyanın 27'si geçti, 197 test geçti ve 4 test atlandı. Atlananlar gerçek Hunyuan inference için opt-in test ve Windows hard-link/symlink izinlerine bağlı güvenlik testleridir; ürün testleri kaldırılmadı. Build'de Vite ana JavaScript chunk'ı 500 kB uyarı sınırını aştı, build başarılıdır. Son Electron başlatma denemesinde Vite hazır oldu ancak Electron `2147483651` (`0x80000003`) koduyla çıktı; masaüstü doğrulama adımları tamamlanamadı ve kök neden belirlenemedi.
 
 Native Windows raporlarında Electron/React/Three.js penceresinin açıldığı bir oturum kaydedilmiştir. Ancak transform düzenleme, M07-04/05 geçmiş ve materyal işlemleri, düzenlenmiş GLB save dialog/IPC ve kaydedilen GLB'nin uygulamada yeniden açılması gerçek masaüstünde tamamlanmış uçtan uca şekilde doğrulanmamıştır. Otomatik testler masaüstü doğrulamasının yerine geçmez. Geçmiş raporlar ve kabul ayrıntıları [M07 genel denetiminde](docs/M07_FINAL_REVIEW.md) listelenir.
 
@@ -101,6 +106,17 @@ M06 gerçek üretim, GLB mesh doğrulaması, `.my3d` save/reopen ve VRAM ölçü
 - [M07-04 Undo / Redo](docs/M07_04_UNDO_REDO.md)
 - [M07-05 materyal düzenleme](docs/M07_05_MATERIAL_EDITING.md)
 - [M07-06 düzenlenmiş GLB dışa aktarma](docs/M07_06_EDITED_GLB_EXPORT.md)
+
+## M08 texture pipeline
+
+- [M08-01 texture pipeline mimari denetimi](docs/M08_01_TEXTURE_PIPELINE_ARCHITECTURE.md)
+- [M08-02 UV Mapping Foundation](docs/M08_02_UV_MAPPING_FOUNDATION.md)
+- [M08-03 Base Color texture bake](docs/M08_03_TEXTURE_BAKE_PIPELINE.md)
+- [M08-04 PBR texture maps](docs/M08_04_PBR_TEXTURE_MAPS.md)
+- [M08-05 Texture Preview & Editor](docs/M08_05_TEXTURE_PREVIEW_EDITOR.md)
+- [M08-06 proje persistence ve GLB export](docs/M08_06_PROJECT_PERSISTENCE_GLB_EXPORT.md)
+- [M08-07 GPU/memory optimization](docs/M08_07_GPU_OPTIMIZATION.md)
+- [M08 nihai entegrasyon raporu](docs/M08_FINAL_INTEGRATION_REPORT.md)
 
 ## Yerel dosyalar
 

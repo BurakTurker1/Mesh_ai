@@ -5,6 +5,7 @@ import type { QualityAnalysis, QualityAssetRef, QualityFinding, QualityMetric } 
 import { QUALITY_ANALYZER_VERSION } from "./quality-types";
 import { selectQualityReportForAsset } from "./quality-report-selection";
 import { Viewport } from "./Viewport";
+import { TextureEditor } from "./TextureEditor";
 import { createProjectDocument, hasUnsavedChanges, projectSnapshot } from "./project-core";
 
 const yeni = (): Project => createProjectDocument("Adsız Model", crypto.randomUUID(), "0.3.0");
@@ -43,7 +44,7 @@ export function App() {
   }, [initial.project.metadata.name]);
   const [motor, setMotor] = useState<EngineStatus | null>(null);
   const [dokuMotoru, setDokuMotoru] = useState<TextureStatus | null>(null);
-  const [sayfa, setSayfa] = useState<"Oluştur" | "Kütüphane" | "İşler" | "Kalite Kontrolü">(
+  const [sayfa, setSayfa] = useState<"Oluştur" | "Kütüphane" | "İşler" | "Kalite Kontrolü" | "Texture Editor">(
     "Oluştur",
   );
   const [not, setNot] = useState("Yerel-öncelikli mod aktif.");
@@ -78,7 +79,7 @@ export function App() {
         const requestedPath = projectPath;
         void window.meshApi.jobResult(job.id).then((value) => {
           if (activeProjectId.current !== job.projectId || activeProjectPath.current !== requestedPath) { requestedJobResults.current.delete(job.id); return; }
-          const result = value as { results?: Array<NonNullable<Project["generation"]> & { qualityReport?: Project["qualityReport"] }>; texture?: NonNullable<Project["generation"]>["texture"] };
+          const result = value as { results?: Array<NonNullable<Project["generation"]> & { qualityReport?: Project["qualityReport"] }>; texture?: NonNullable<Project["generation"]>["texture"]; bake?: NonNullable<NonNullable<Project["generation"]>["texture"]>["bake"]; pbr?: { glbPath: string; metallicRoughnessPath: string; normalPath: string; resolution: 512 | 1024 | 2048; paddingPixels: number; meshCount: number; faceCount: number; coveredTexelCount: number; elapsedMs: number; peakWorkingSetBytes: number } };
           if (job.type === "geometry-generation" && result?.results?.[0]) {
             const first = result.results[0];
             if (first.glbPath) setJobOutputs((current) => ({ ...current, [job.id]: first.glbPath! }));
@@ -86,8 +87,26 @@ export function App() {
             setNot("Geometri görevi tamamlandı. İlk modeli inceleyip onaylayın.");
             appliedJobs.current.add(job.id);
           } else if (job.type === "texture-generation" && result?.texture) {
-            setProje((current) => current.projectId === job.projectId && current.generation ? { ...current, generation: { ...current.generation, texture: result.texture }, modelEdit: undefined, edits: [...current.edits, `v${current.edits.length + 1} Doku görevi sonucu`] } : current);
+            setProje((current) => current.projectId === job.projectId && current.generation ? { ...current, generation: { ...current.generation, texture: result.texture }, edits: [...current.edits, `v${current.edits.length + 1} UV atlası hazırlandı`] } : current);
             setNot("Doku görevi tamamlandı.");
+            appliedJobs.current.add(job.id);
+          } else if (job.type === "texture-bake" && result?.bake) {
+            setProje((current) => {
+              if (current.projectId !== job.projectId || !current.generation?.texture || !result.bake) return current;
+              const bake = result.bake;
+              const materials = current.modelEdit?.materials?.map((material) => ({ ...material, baseColor: '#ffffff', opacity: 1 }));
+              return { ...current, generation: { ...current.generation, texture: { ...current.generation.texture, glbPath: bake.glbPath, texturePath: bake.texturePath, archiveAsset: undefined, bake } }, modelEdit: current.modelEdit ? { ...current.modelEdit, source: bake.glbPath, ...(materials ? { materials } : {}) } : undefined, edits: [...current.edits, `v${current.edits.length + 1} Base Color atlası oluşturuldu`] };
+            });
+            setNot(`Base Color bake tamamlandı · ${result.bake.resolution}×${result.bake.resolution}`);
+            appliedJobs.current.add(job.id);
+          } else if (job.type === "pbr-map-generation" && result?.pbr) {
+            setProje((current) => {
+              if (current.projectId !== job.projectId || !current.generation?.texture || !result.pbr) return current;
+              const pbr = result.pbr;
+              const materials = current.modelEdit?.materials?.map((material) => ({ ...material, roughness: 1, metalness: 1 }));
+              return { ...current, generation: { ...current.generation, texture: { ...current.generation.texture, glbPath: pbr.glbPath, archiveAsset: undefined } }, modelEdit: current.modelEdit ? { ...current.modelEdit, source: pbr.glbPath, ...(materials ? { materials } : {}) } : undefined, edits: [...current.edits, `v${current.edits.length + 1} Metallic-Roughness ve normal atlası üretildi`] };
+            });
+            setNot(`Metallic-Roughness ve Normal map tamamlandı · ${result.pbr.resolution}×${result.pbr.resolution}`);
             appliedJobs.current.add(job.id);
           } else if (job.type === "model-quality") {
             setQualityReports((current) => ({ ...current, [job.id]: value as Omit<QualityAnalysis, "projectScopeId"> }));
@@ -233,12 +252,12 @@ export function App() {
       generation: { ...proje.generation, approved: true },
       edits: [...proje.edits, `v${proje.edits.length + 1} Geometri onaylandı`],
     });
-    setNot("Model onaylandı. Doku adımı artık kullanılabilir.");
+    setNot("Model onaylandı. UV atlası oluşturulabilir.");
   };
   const dokuUret = async () => {
     if (!proje.generation?.approved) return setNot("Önce modeli onaylayın.");
     if (!dokuMotoru?.ready)
-      return setNot(dokuMotoru?.message ?? "Doku motoru hazırlanıyor.");
+      return setNot(dokuMotoru?.message ?? "UV worker hazırlanıyor.");
     try {
       const job = await window.meshApi.createJob("texture-generation", proje);
       setNot(`Görev kuyruğa eklendi: ${job.name}`);
@@ -246,6 +265,22 @@ export function App() {
     } catch (e) {
       setNot(e instanceof Error ? e.message : "Doku üretim hatası");
     }
+  };
+  const baseColorBake = async () => {
+    if (!proje.generation?.approved || !proje.generation.texture?.uv) return setNot("Önce modeli onaylayıp UV atlası oluşturun.");
+    try {
+      const job = await window.meshApi.createJob("texture-bake", proje);
+      setNot(`Base Color bake kuyruğa eklendi: ${job.name}`);
+      setSayfa("İşler");
+    } catch (e) { setNot(e instanceof Error ? e.message : "Base Color bake başlatılamadı."); }
+  };
+  const pbrMapBake = async () => {
+    if (!proje.generation?.approved || !proje.generation.texture?.uv) return setNot("Önce modeli onaylayıp UV atlası oluşturun.");
+    try {
+      const job = await window.meshApi.createJob("pbr-map-generation", proje);
+      setNot(`PBR map bake kuyruğa eklendi: ${job.name}`);
+      setSayfa("İşler");
+    } catch (e) { setNot(e instanceof Error ? e.message : "PBR map üretimi başlatılamadı."); }
   };
   const kutuphaneyeEkle = async () => {
     try {
@@ -275,7 +310,7 @@ export function App() {
           </div>
         </div>
         <nav>
-          {(["Oluştur", "Kütüphane", "İşler", "Kalite Kontrolü"] as const).map((x) => (
+          {(["Oluştur", "Kütüphane", "İşler", "Texture Editor", "Kalite Kontrolü"] as const).map((x) => (
             <button
               key={x}
               className={sayfa === x ? "selected" : ""}
@@ -311,7 +346,9 @@ export function App() {
             {recents.length ? recents.map((recent) => <div className="recent-project" key={recent.id}><button disabled={busy || recent.status !== "ready"} onClick={() => void requestAction({ type: "recent", id: recent.id })}><b>{recent.name}</b><small>{recent.path}</small></button><span className={recent.status === "ready" ? "ready" : "broken"}>{recent.status === "ready" ? "Hazır" : recent.status === "missing" ? "Eksik" : "Bozuk"}</span></div>) : <p className="muted">Henüz açılan proje yok.</p>}
           </details>
         </section>
-        {sayfa === "İşler" ? <JobsPanel jobs={jobs} project={proje} jobOutputs={jobOutputs} onRefresh={async () => setJobs(await window.meshApi.jobs())} onCancel={async (id) => setJobs(await window.meshApi.cancelJob(id))} onRetry={retryJob} onResume={async () => setJobs(await window.meshApi.resumeJobs())} onError={(message) => setNot(message)} /> : !hasProject ? <section className="project-empty"><span className="eyebrow">PROJE YÖNETİMİ</span><h2>Açık proje yok</h2><p>Yeni bir proje oluşturun veya var olan bir `.my3d` dosyasını açın.</p><div><button className="primary" onClick={() => { setNewProjectName("Yeni Proje"); setShowNewProject(true); }}>Yeni Proje</button><button onClick={() => void requestAction({ type: "open" })}>Proje Aç</button></div></section> : sayfa === "Kalite Kontrolü" ? (
+        {sayfa === "İşler" ? <JobsPanel jobs={jobs} project={proje} jobOutputs={jobOutputs} onRefresh={async () => setJobs(await window.meshApi.jobs())} onCancel={async (id) => setJobs(await window.meshApi.cancelJob(id))} onRetry={retryJob} onResume={async () => setJobs(await window.meshApi.resumeJobs())} onError={(message) => setNot(message)} /> : !hasProject ? <section className="project-empty"><span className="eyebrow">PROJE YÖNETİMİ</span><h2>Açık proje yok</h2><p>Yeni bir proje oluşturun veya var olan bir `.my3d` dosyasını açın.</p><div><button className="primary" onClick={() => { setNewProjectName("Yeni Proje"); setShowNewProject(true); }}>Yeni Proje</button><button onClick={() => void requestAction({ type: "open" })}>Proje Aç</button></div></section> : sayfa === "Texture Editor" ? (
+          <TextureEditor project={proje} jobs={jobs} onResolution={(uvResolution) => g({ uvResolution })} onPadding={(paddingPixels) => { const texture = proje.generation?.texture; if (!texture?.uv) return; g({ generation: { ...proje.generation!, texture: { ...texture, uv: { ...texture.uv, paddingPixels } } } }); }} onBakeBase={baseColorBake} onBakePbr={pbrMapBake} onCancel={async (id) => setJobs(await window.meshApi.cancelJob(id))} onGoJobs={() => setSayfa("İşler")} />
+        ) : sayfa === "Kalite Kontrolü" ? (
           <QualityControlPanel assets={qualityAssets} jobs={jobs} reports={qualityReports} selectedAssetId={selectedQualityAssetId} onSelectAsset={setSelectedQualityAssetId} onAnalyze={async () => { const job = await window.meshApi.createQualityJob(selectedQualityAssetId, "default-v1", QUALITY_ANALYZER_VERSION); setJobs((items) => [job, ...items.filter((item) => item.id !== job.id)]); setNot("Kalite analizi kuyruğa eklendi."); }} onRetry={async (id) => { const job = await window.meshApi.retryQualityJob(id); setJobs((items) => items.map((item) => item.id === id ? job : item)); }} onCancel={async (id) => setJobs(await window.meshApi.cancelJob(id))} onError={setNot} />
         ) : sayfa === "Oluştur" ? (
           <Olustur
@@ -332,6 +369,8 @@ export function App() {
             uret={uret}
             modeliOnayla={modeliOnayla}
             dokuUret={dokuUret}
+            baseColorBake={baseColorBake}
+            pbrMapBake={pbrMapBake}
           />
         ) : (
           <Kutuphane
@@ -404,7 +443,7 @@ function JobsPanel({ jobs, project, jobOutputs, onRefresh, onCancel, onRetry, on
       const retryable = (job.status === "failed" || job.status === "cancelled") && job.projectId === project.projectId;
       return <article className={`job-card job-${job.status}`} key={job.id}>
         <div className="job-title"><div><span className={`job-status status-${job.status}`}>{labels[job.status]}</span><h3>{job.name}</h3></div>{active && <button disabled={job.cancelRequested} onClick={() => void run(() => onCancel(job.id))}>{job.cancelRequested ? "İptal ediliyor…" : "İptal et"}</button>}{retryable && <button onClick={() => void run(() => onRetry(job.id))}>Yeniden dene</button>}</div>
-        <div className="job-meta"><span>{job.type === "geometry-generation" ? "Geometri üretimi" : job.type === "texture-generation" ? "Doku üretimi" : "Model kalite analizi"}</span>{job.retryOf && <span>Önceki deneme: {job.retryOf}</span>}</div>
+        <div className="job-meta"><span>{job.type === "geometry-generation" ? "Geometri üretimi" : job.type === "texture-generation" ? "UV atlası oluşturma" : job.type === "texture-bake" ? "Base Color bake" : job.type === "pbr-map-generation" ? "PBR map bake" : "Model kalite analizi"}</span>{job.retryOf && <span>Önceki deneme: {job.retryOf}</span>}</div>
         {job.type === "geometry-generation" ? <><p className="job-meta">Aşama: {job.progressMessage ?? labels[job.status]}</p>{job.progress > 0 && <><div className="job-progress" role="progressbar" aria-label="Gerçek üretim ilerlemesi" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress}><span style={{ width: `${job.progress}%` }} /></div><p className="job-meta">Gerçek worker ilerlemesi: %{job.progress}</p></>}</> : <><div className="job-progress" role="progressbar" aria-label="Görev ilerlemesi" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress}><span style={{ width: `${job.progress}%` }} /></div><div className="job-meta"><span>İlerleme %{job.progress} · {job.progressMessage ?? labels[job.status]}</span></div></>}<div className="job-meta"><span>Oluşturuldu {new Date(job.createdAt).toLocaleString("tr-TR")}</span><span>Süre {jobDuration(job)}</span>{job.startedAt && <span>Başladı {new Date(job.startedAt).toLocaleString("tr-TR")}</span>}{job.completedAt && <span>Bitti {new Date(job.completedAt).toLocaleString("tr-TR")}</span>}</div>
         {jobOutputs[job.id] && <details className="job-details"><summary>Oluşturulan GLB</summary><code>{jobOutputs[job.id]}</code></details>}{job.workerId && <small>Worker: {job.workerId}</small>}{job.error && <><p className="job-error">{job.error.message}</p><details className="job-details"><summary>Teknik hata ayrıntısı</summary><code>{job.error.code}</code></details></>}<details className="job-details"><summary>Görev ayrıntıları</summary><code>{job.id}</code><span>Proje: {job.projectId}</span></details>
       </article>;
@@ -438,6 +477,8 @@ function Olustur({
   uret,
   modeliOnayla,
   dokuUret,
+  baseColorBake,
+  pbrMapBake,
 }: {
   proje: Project;
   motor: EngineStatus | null;
@@ -456,6 +497,8 @@ function Olustur({
   uret(): void;
   modeliOnayla(): void;
   dokuUret(): void;
+  baseColorBake(): Promise<void>;
+  pbrMapBake(): Promise<void>;
 }) {
   const f = proje.focus;
   const setF = (v: Partial<Project["focus"]>) => g({ focus: { ...f, ...v } });
@@ -614,7 +657,7 @@ function Olustur({
         </section>}
       </div>
       <div className="preview-area">
-        <Viewport modelPath={generationLoadingMessage ? undefined : proje.generation?.texture?.glbPath ?? proje.generation?.glbPath} projectAssetId={generationLoadingMessage ? undefined : proje.generation?.texture?.archiveAsset?.sha256 ?? proje.generation?.archiveAsset?.sha256} editSource={proje.generation?.texture?.glbPath ?? proje.generation?.glbPath} editSessionId={proje.projectId} modelEdit={proje.modelEdit} onEditChange={onModelEditChange} onExportModel={onExportEditedModel} loadingMessage={generationLoadingMessage} errorMessage={generationLoadError} onStatus={onViewportStatus} />
+        <Viewport modelPath={generationLoadingMessage ? undefined : proje.generation?.texture?.glbPath ?? proje.generation?.glbPath} projectAssetId={generationLoadingMessage ? undefined : proje.generation?.texture?.archiveAsset?.sha256 ?? proje.generation?.archiveAsset?.sha256} editSource={proje.generation?.glbPath} editSessionId={proje.projectId} modelEdit={proje.modelEdit} onEditChange={onModelEditChange} onExportModel={onExportEditedModel} loadingMessage={generationLoadingMessage} errorMessage={generationLoadError} onStatus={onViewportStatus} />
         <section className="card engine">
           <span className={`badge ${motor?.ready ? "good" : "warn"}`}>
             {motor?.ready ? "HUNYUAN3D HAZIR" : "MOTOR HAZIR DEĞİL"}
@@ -639,17 +682,29 @@ function Olustur({
           )}
           {proje.generation?.approved && (
             <>
-            <button className="primary" disabled={!dokuMotoru?.ready} onClick={dokuUret}>
-                3. UV Doku Oluştur
+              <label className="uv-resolution">UV atlas çözünürlüğü
+                <select aria-label="UV atlas çözünürlüğü" value={proje.uvResolution ?? 1024} onChange={(event) => g({ uvResolution: Number(event.target.value) as 512 | 1024 | 2048 })}>
+                  <option value={512}>512 × 512</option><option value={1024}>1024 × 1024</option><option value={2048}>2048 × 2048</option>
+                </select>
+              </label>
+              <button className="primary" disabled={!dokuMotoru?.ready} onClick={dokuUret}>
+                3. UV Atlası Oluştur ({proje.uvResolution ?? 1024}×{proje.uvResolution ?? 1024})
+              </button>
+              <button disabled={!proje.generation.texture?.uv} onClick={() => void baseColorBake()}>
+                4. Base Color Bake (UV atlasından PNG)
+              </button>
+              <button disabled={!proje.generation.texture?.uv} onClick={() => void pbrMapBake()}>
+                5. Metallic-Roughness + Normal Map
               </button>
               <p className="muted">
-                {dokuMotoru?.message ?? "UV doku motoru kontrol ediliyor."}
+                {dokuMotoru?.message ?? "CPU tabanlı UV worker kontrol ediliyor."}
               </p>
               {proje.generation.texture && (
                 <p className="muted">
-                  Doku hazır: {proje.generation.texture.texturePath}
+                  UV atlas önizlemesi: {proje.generation.texture.texturePath}{proje.generation.texture.uv ? ` · ${proje.generation.texture.uv.outputVertexCount} vertex · ${proje.generation.texture.uv.outputFaceCount} yüz${proje.generation.texture.uv.preservedExisting ? ' · mevcut UV korundu' : ' · UV yeniden açıldı'}` : ''}
                 </p>
               )}
+              {proje.generation.texture?.bake && <p className="muted">Base Color PNG: {proje.generation.texture.bake.texturePath} · {proje.generation.texture.bake.paintedPixelCount.toLocaleString()} texel</p>}
             </>
           )}
         </section>

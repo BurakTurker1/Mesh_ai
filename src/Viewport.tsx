@@ -18,6 +18,7 @@ type ViewportRuntime = {
   transformControls: TransformControls;
   modelRoot: THREE.Group;
   placeholder: THREE.Mesh;
+  lights: THREE.Light[];
 };
 
 const identityTransform: EditableTransform = { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] };
@@ -26,7 +27,7 @@ function modelEditSignature(source: string | undefined, edit: ModelEdit | undefi
   return `${source ?? ''}|${source && edit?.source === source ? JSON.stringify({ transform: edit.transform, materials: edit.materials ?? [] }) : ''}`;
 }
 
-export function Viewport({ modelPath, projectAssetId, editSource, editSessionId, modelEdit, onEditChange, onExportModel, loadingMessage, errorMessage, onStatus, editable = true }: { modelPath?: string; projectAssetId?: string; editSource?: string; editSessionId?: string; modelEdit?: ModelEdit; onEditChange?(edit: ModelEdit): void; onExportModel?(bytes: Uint8Array): Promise<string | null>; loadingMessage?: string; errorMessage?: string; onStatus?(status: ViewportStatus): void; editable?: boolean }) {
+export function Viewport({ modelPath, projectAssetId, editSource, editSessionId, modelEdit, onEditChange, onExportModel, loadingMessage, errorMessage, onStatus, editable = true, previewLighting = 1 }: { modelPath?: string; projectAssetId?: string; editSource?: string; editSessionId?: string; modelEdit?: ModelEdit; onEditChange?(edit: ModelEdit): void; onExportModel?(bytes: Uint8Array): Promise<string | null>; loadingMessage?: string; errorMessage?: string; onStatus?(status: ViewportStatus): void; editable?: boolean; previewLighting?: number }) {
   const mount = useRef<HTMLDivElement>(null);
   const runtime = useRef<ViewportRuntime | null>(null);
   const statusCallback = useRef(onStatus);
@@ -134,7 +135,7 @@ export function Viewport({ modelPath, projectAssetId, editSource, editSessionId,
     transformControls.addEventListener('mouseDown', onMouseDown);
     transformControls.addEventListener('mouseUp', onMouseUp);
     transformControls.addEventListener('objectChange', onObjectChange);
-    runtime.current = { scene, camera, renderer, controls, transformControls, modelRoot, placeholder };
+    runtime.current = { scene, camera, renderer, controls, transformControls, modelRoot, placeholder, lights: [hemisphere, key] };
 
     let disposed = false;
     const stopAnimation = startViewportAnimation(() => {
@@ -171,6 +172,11 @@ export function Viewport({ modelPath, projectAssetId, editSource, editSessionId,
       element.replaceChildren();
     };
   }, []);
+
+  useEffect(() => {
+    const lights = runtime.current?.lights ?? [];
+    lights.forEach((light, index) => { light.intensity = (index === 0 ? 2.1 : 2.5) * Math.max(0.1, Math.min(2.5, previewLighting)); });
+  }, [previewLighting]);
 
   useEffect(() => {
     const current = runtime.current;

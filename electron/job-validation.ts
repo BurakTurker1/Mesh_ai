@@ -5,8 +5,12 @@ import { QUALITY_ANALYZER_VERSION } from '../src/quality-types';
 
 export function validateJobRequest(type: unknown, payload: unknown): { type: JobType; project: Project } {
   assertPayloadSize([type, payload]);
-  if (type !== 'geometry-generation' && type !== 'texture-generation') throw new Error('Görev türü izin verilen listede değil.');
+  if (type !== 'geometry-generation' && type !== 'texture-generation' && type !== 'texture-bake' && type !== 'pbr-map-generation') throw new Error('Görev türü izin verilen listede değil.');
   validateProject(payload);
+  if (type === 'texture-bake' || type === 'pbr-map-generation') {
+    const project = payload as Project;
+    if (!project.generation?.approved || !project.generation.texture?.glbPath) throw new Error('Base Color bake için onaylı ve UV atlaslı model gerekli.');
+  }
   return { type, project: payload as Project };
 }
 
