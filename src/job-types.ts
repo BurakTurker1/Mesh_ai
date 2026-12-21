@@ -1,7 +1,7 @@
 import type { Project } from './types';
 import { QUALITY_ANALYZER_VERSION } from './quality-types';
 
-export type JobType = 'geometry-generation' | 'texture-generation' | 'model-quality';
+export type JobType = 'geometry-generation' | 'texture-generation' | 'texture-bake' | 'pbr-map-generation' | 'model-quality';
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 export type JobError = { code: string; message: string };
 
@@ -38,7 +38,7 @@ export function isJobRecord(value: unknown): value is JobRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
   if (typeof item.id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(item.id)) return false;
-  if (!['geometry-generation', 'texture-generation', 'model-quality'].includes(String(item.type)) || typeof item.name !== 'string' || item.name.length > 160) return false;
+  if (!['geometry-generation', 'texture-generation', 'texture-bake', 'pbr-map-generation', 'model-quality'].includes(String(item.type)) || typeof item.name !== 'string' || item.name.length > 160) return false;
   if (!['queued', 'running', 'completed', 'failed', 'cancelled'].includes(String(item.status))) return false;
   if (!Number.isInteger(item.progress) || Number(item.progress) < 0 || Number(item.progress) > 100) return false;
   if (item.progressMessage !== undefined && (typeof item.progressMessage !== 'string' || item.progressMessage.length > 160)) return false;

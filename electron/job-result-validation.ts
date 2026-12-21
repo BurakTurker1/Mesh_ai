@@ -24,6 +24,20 @@ export function validateJobResult(type: JobType, project: Project, value: unknow
     return value;
   }
   if (!project.generation?.approved) throw new Error('Onaylanmamış proje doku sonucu içeremez.');
+  if (type === 'texture-bake') {
+    const bake = value.bake;
+    if (!isRecord(bake) || typeof bake.glbPath !== 'string' || bake.glbPath.length > 4096 || typeof bake.texturePath !== 'string' || bake.texturePath.length > 4096
+      || ![512, 1024, 2048].includes(Number(bake.resolution)) || !Number.isInteger(bake.paddingPixels) || Number(bake.paddingPixels) < 0 || Number(bake.paddingPixels) > 32
+      || !Number.isInteger(bake.meshCount) || Number(bake.meshCount) < 1 || !Number.isInteger(bake.faceCount) || Number(bake.faceCount) < 1
+      || !Number.isInteger(bake.paintedPixelCount) || Number(bake.paintedPixelCount) < 1 || !Array.isArray(bake.bakedMaterialIds) || bake.bakedMaterialIds.length > 256 || !bake.bakedMaterialIds.every((id) => typeof id === 'string' && /^material-\d+$/.test(id))
+      || typeof bake.hasTransparency !== 'boolean' || !Number.isInteger(bake.elapsedMs) || Number(bake.elapsedMs) < 0 || !Number.isInteger(bake.peakWorkingSetBytes) || Number(bake.peakWorkingSetBytes) < 0) throw new Error('Base Color bake sonucu geçersiz.');
+    return value;
+  }
+  if (type === 'pbr-map-generation') {
+    const pbr = value.pbr;
+    if (!isRecord(pbr) || typeof pbr.glbPath !== 'string' || pbr.glbPath.length < 1 || pbr.glbPath.length > 4096 || typeof pbr.metallicRoughnessPath !== 'string' || pbr.metallicRoughnessPath.length < 1 || pbr.metallicRoughnessPath.length > 4096 || typeof pbr.normalPath !== 'string' || pbr.normalPath.length < 1 || pbr.normalPath.length > 4096 || ![512, 1024, 2048].includes(Number(pbr.resolution)) || !Number.isInteger(pbr.paddingPixels) || Number(pbr.paddingPixels) < 0 || Number(pbr.paddingPixels) > 32 || !Number.isInteger(pbr.meshCount) || Number(pbr.meshCount) < 1 || !Number.isInteger(pbr.faceCount) || Number(pbr.faceCount) < 1 || !Number.isInteger(pbr.coveredTexelCount) || Number(pbr.coveredTexelCount) < 1 || !Number.isInteger(pbr.elapsedMs) || Number(pbr.elapsedMs) < 0 || !Number.isSafeInteger(pbr.peakWorkingSetBytes) || Number(pbr.peakWorkingSetBytes) < 0) throw new Error('PBR map sonucu geçersiz.');
+    return value;
+  }
   const texture = value.texture;
   if (!isRecord(texture) || typeof texture.objPath !== 'string' || texture.objPath.length > 4096 || typeof texture.texturePath !== 'string' || texture.texturePath.length > 4096 || typeof texture.glbPath !== 'string' || texture.glbPath.length > 4096 || typeof texture.generatedAt !== 'string' || texture.generatedAt.length > 64) throw new Error('Doku görev sonucu geçersiz.');
   return value;

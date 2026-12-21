@@ -29,7 +29,51 @@ function validateGeneration(value: unknown): void {
     const texture = value.texture;
     if (!isRecord(texture) || typeof texture.objPath !== 'string' || texture.objPath.length > 4096 || typeof texture.texturePath !== 'string' || texture.texturePath.length > 4096 || typeof texture.glbPath !== 'string' || texture.glbPath.length > 4096 || typeof texture.generatedAt !== 'string' || texture.generatedAt.length > 64) throw new Error('Üretim doku bilgisi geçersiz.');
     if (texture.archiveAsset !== undefined) validateArchiveAsset(texture.archiveAsset);
+    if (texture.bake !== undefined) {
+      const bake = texture.bake;
+      if (!isRecord(bake) || typeof bake.glbPath !== 'string' || bake.glbPath.length > 4096 || typeof bake.texturePath !== 'string' || bake.texturePath.length > 4096 || ![512, 1024, 2048].includes(Number(bake.resolution)) || !Number.isInteger(bake.paddingPixels) || Number(bake.paddingPixels) < 0 || Number(bake.paddingPixels) > 32 || !Number.isInteger(bake.meshCount) || Number(bake.meshCount) < 1 || !Number.isInteger(bake.faceCount) || Number(bake.faceCount) < 1 || !Number.isInteger(bake.paintedPixelCount) || Number(bake.paintedPixelCount) < 1 || !Array.isArray(bake.bakedMaterialIds) || bake.bakedMaterialIds.length > 256 || !bake.bakedMaterialIds.every((id) => typeof id === 'string' && /^material-\d+$/.test(id)) || typeof bake.hasTransparency !== 'boolean' || !Number.isInteger(bake.elapsedMs) || Number(bake.elapsedMs) < 0 || !Number.isSafeInteger(bake.peakWorkingSetBytes) || Number(bake.peakWorkingSetBytes) < 0) throw new Error('Base Color bake bilgisi geçersiz.');
+    }
+    if (texture.uv !== undefined) {
+      const uv = texture.uv;
+      if (!isRecord(uv) || ![512, 1024, 2048].includes(Number(uv.resolution)) || !Number.isInteger(uv.paddingPixels) || Number(uv.paddingPixels) < 0 || Number(uv.paddingPixels) > 32 || !Number.isInteger(uv.meshCount) || Number(uv.meshCount) < 1 || Number(uv.meshCount) > 100_000 || !Number.isInteger(uv.inputVertexCount) || Number(uv.inputVertexCount) < 1 || !Number.isInteger(uv.inputFaceCount) || Number(uv.inputFaceCount) < 1 || !Number.isInteger(uv.outputVertexCount) || Number(uv.outputVertexCount) < 1 || !Number.isInteger(uv.outputFaceCount) || Number(uv.outputFaceCount) < 1 || typeof uv.preservedExisting !== 'boolean' || typeof uv.withinBounds !== 'boolean' || (uv.chartCount !== null && (!Number.isInteger(uv.chartCount) || Number(uv.chartCount) < 1)) || (uv.atlasUtilization !== null && (typeof uv.atlasUtilization !== 'number' || !Number.isFinite(uv.atlasUtilization) || uv.atlasUtilization < 0 || uv.atlasUtilization > 1)) || !Number.isInteger(uv.elapsedMs) || Number(uv.elapsedMs) < 0 || Number(uv.elapsedMs) > 30 * 60_000 || !Number.isSafeInteger(uv.peakWorkingSetBytes) || Number(uv.peakWorkingSetBytes) < 0) throw new Error('UV atlas metadata geçersiz.');
+    }
   }
+}
+
+function validateModelEdit(value: unknown, project: Record<string, unknown>): void {
+  if (!isRecord(value) || typeof value.source !== 'string' || value.source.length < 1 || value.source.length > 4096 || !isRecord(value.transform)) throw new Error('Model düzenleme verisi geçersiz.');
+  const transform = value.transform;
+  const parts = ['position', 'rotation', 'scale'] as const;
+  for (const part of parts) {
+    const vector = transform[part];
+    if (!Array.isArray(vector) || vector.length !== 3 || !vector.every((component) => typeof component === 'number' && Number.isFinite(component))) throw new Error('Model dönüşüm verisi geçersiz.');
+  }
+  const position = transform.position as number[];
+  const rotation = transform.rotation as number[];
+  const scale = transform.scale as number[];
+  if (position.some((component) => Math.abs(component) > 1_000_000)
+    || rotation.some((component) => Math.abs(component) > Math.PI * 1000)
+    || scale.some((component) => component < 0.001 || component > 10_000)) throw new Error('Model dönüşüm sınırları geçersiz.');
+  if (value.materials !== undefined) {
+    if (!Array.isArray(value.materials) || value.materials.length > 256) throw new Error('Materyal düzenleme listesi geçersiz.');
+    const seen = new Set<string>();
+    for (const item of value.materials) {
+      if (!isRecord(item) || typeof item.materialId !== 'string' || !/^material-\d+$/.test(item.materialId) || seen.has(item.materialId)
+        || typeof item.name !== 'string' || item.name.length > 128 || typeof item.baseColor !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(item.baseColor)
+        || typeof item.roughness !== 'number' || !Number.isFinite(item.roughness) || item.roughness < 0 || item.roughness > 1
+        || typeof item.metalness !== 'number' || !Number.isFinite(item.metalness) || item.metalness < 0 || item.metalness > 1
+        || typeof item.opacity !== 'number' || !Number.isFinite(item.opacity) || item.opacity < 0 || item.opacity > 1) throw new Error('Materyal düzenleme değeri geçersiz.');
+      seen.add(item.materialId);
+    }
+  }
+
+  const generations = [project.generation, ...(Array.isArray(project.batchGenerations) ? project.batchGenerations : [])].filter(isRecord);
+  const sources = generations.flatMap((generation) => {
+    const texture = isRecord(generation.texture) ? generation.texture : undefined;
+    const assets = [generation.archiveAsset, texture?.archiveAsset].filter(isRecord);
+    return [generation.glbPath, texture?.glbPath, ...assets.map((asset) => asset.sha256)].filter((source): source is string => typeof source === 'string');
+  });
+  if (!sources.includes(value.source)) throw new Error('Model düzenlemesi proje model kaynağıyla eşleşmiyor.');
 }
 
 export function validateProcessArguments(args: unknown): asserts args is string[] {
@@ -59,6 +103,7 @@ export function validateProject(value: unknown): asserts value is {
   if (value.quality !== undefined && !['Low Poly', 'Medium', 'High', 'Ultra / Realistic'].includes(String(value.quality))) throw new Error('Proje kalite ayarı geçersiz.');
   if (value.polygonTarget !== undefined && (typeof value.polygonTarget !== 'number' || !Number.isInteger(value.polygonTarget) || value.polygonTarget < 100 || value.polygonTarget > 5_000_000)) throw new Error('Proje çokgen hedefi geçersiz.');
   if (value.textureMode !== undefined && value.textureMode !== 'Simple Texture' && value.textureMode !== 'PBR / Realistic Texture') throw new Error('Proje doku ayarı geçersiz.');
+  if (value.uvResolution !== undefined && value.uvResolution !== 512 && value.uvResolution !== 1024 && value.uvResolution !== 2048) throw new Error('UV atlas çözünürlüğü desteklenmiyor.');
   if (value.scale !== undefined && (!isRecord(value.scale) || typeof value.scale.value !== 'number' || !Number.isFinite(value.scale.value) || value.scale.value <= 0 || value.scale.value > 1_000_000 || !['mm', 'cm', 'inch', 'ft'].includes(String(value.scale.unit)) || typeof value.scale.confidence !== 'number' || !Number.isFinite(value.scale.confidence) || value.scale.confidence < 0 || value.scale.confidence > 100)) throw new Error('Proje ölçeği geçersiz.');
   if (value.edits !== undefined && (!Array.isArray(value.edits) || value.edits.length > 500 || !value.edits.every((entry) => typeof entry === 'string' && entry.length <= 512))) throw new Error('Proje geçmişi geçersiz.');
   if (value.engine !== undefined && (!isRecord(value.engine) || typeof value.engine.id !== 'string' || value.engine.id.length > 64 || value.engine.status !== 'ready' && value.engine.status !== 'unavailable')) throw new Error('Proje motor bilgisi geçersiz.');
@@ -77,6 +122,7 @@ export function validateProject(value: unknown): asserts value is {
   if (value.generation !== undefined) validateGeneration(value.generation);
   if (value.batchGenerations !== undefined && (!Array.isArray(value.batchGenerations) || value.batchGenerations.length > 500)) throw new Error('Toplu üretim kayıtları geçersiz.');
   if (Array.isArray(value.batchGenerations)) value.batchGenerations.forEach(validateGeneration);
+  if (value.modelEdit !== undefined) validateModelEdit(value.modelEdit, value);
 }
 
 export function isWithin(parent: string, candidate: string): boolean {

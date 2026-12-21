@@ -128,6 +128,24 @@ describe('persistent JobManager', () => {
     expect(repo.records[0]?.status).toBe('completed');
   });
 
+  it('persists and completes texture-bake jobs through the existing job lifecycle', async () => {
+    const repo = new MemoryRepository();
+    const service = manager(async (job, context) => { expect(job.type).toBe('texture-bake'); context.progress(70, 'PNG hazırlanıyor'); return { bake: { texturePath: 'atlas.png' } }; }, repo);
+    const created = service.create('texture-bake', project(), TEST_SCOPE);
+    await waitFor(() => service.get(created.id)?.status === 'completed');
+    expect(service.get(created.id)).toMatchObject({ type: 'texture-bake', status: 'completed', progress: 100, result: { bake: { texturePath: 'atlas.png' } } });
+    expect(repo.records[0]?.id).toBe(created.id);
+  });
+
+  it('persists and completes PBR map jobs through the existing job lifecycle', async () => {
+    const repo = new MemoryRepository();
+    const service = manager(async (job, context) => { expect(job.type).toBe('pbr-map-generation'); context.progress(75, 'PBR PNG dosyaları yazılıyor'); return { pbr: { glbPath: 'mesh.glb' } }; }, repo);
+    const created = service.create('pbr-map-generation', project(), TEST_SCOPE);
+    await waitFor(() => service.get(created.id)?.status === 'completed');
+    expect(service.get(created.id)).toMatchObject({ type: 'pbr-map-generation', status: 'completed', progress: 100, result: { pbr: { glbPath: 'mesh.glb' } } });
+    expect(repo.records[0]?.id).toBe(created.id);
+  });
+
   it('persists model-quality jobs and preserves the opaque asset contract on explicit retry', async () => {
     const repo = new MemoryRepository(); let attempts = 0;
     const service = manager(async (job) => { attempts += 1; expect(job.type).toBe('model-quality'); if (attempts === 1) throw new Error('QUALITY_TEST_FAILURE'); return { status: 'completed' }; }, repo);
@@ -491,5 +509,24 @@ describe('worker protocol and process controls', () => {
     expect(validateJobResult('geometry-generation', input, { results: [generation] })).toMatchObject({ results: [generation] });
     expect(() => validateJobResult('geometry-generation', input, { results: [{ ...generation, sourceImage: 'C:\\other.png' }] })).toThrow();
     expect(validateJobResult('texture-generation', input, { texture: { objPath: '', texturePath: 'C:\\generated\\palette.png', glbPath: 'C:\\generated\\mesh.glb', generatedAt: new Date().toISOString() } })).toBeTruthy();
+  });
+
+  it('validates UV-gated texture bake requests and result metadata', () => {
+    const input = project();
+    input.generation = { output: 'C:\\generated\\job', glbPath: 'C:\\generated\\mesh.glb', generatedAt: new Date().toISOString(), engine: 'hunyuan3d', approved: true, texture: { objPath: '', texturePath: 'C:\\generated\\uv.png', glbPath: 'C:\\generated\\uv.glb', generatedAt: new Date().toISOString(), uv: { resolution: 1024, paddingPixels: 5, meshCount: 1, inputVertexCount: 3, inputFaceCount: 1, outputVertexCount: 3, outputFaceCount: 1, preservedExisting: false, withinBounds: true, chartCount: 1, atlasUtilization: .5, elapsedMs: 2, peakWorkingSetBytes: 4096 } } };
+    expect(validateJobRequest('texture-bake', input).type).toBe('texture-bake');
+    expect(() => validateJobRequest('texture-bake', { ...input, generation: { ...input.generation, texture: undefined } })).toThrow();
+    const bake = { glbPath: 'C:\\generated\\baked.glb', texturePath: 'C:\\generated\\baked.png', resolution: 1024, paddingPixels: 5, meshCount: 1, faceCount: 1, paintedPixelCount: 30, bakedMaterialIds: ['material-0'], hasTransparency: false, elapsedMs: 10, peakWorkingSetBytes: 8192 };
+    expect(validateJobResult('texture-bake', input, { bake })).toMatchObject({ bake });
+    expect(() => validateJobResult('texture-bake', input, { bake: { ...bake, resolution: 256 } })).toThrow();
+  });
+
+  it('validates UV-gated PBR map jobs and result metadata', () => {
+    const input = project();
+    input.generation = { output: 'C:\\generated\\job', glbPath: 'C:\\generated\\mesh.glb', generatedAt: new Date().toISOString(), engine: 'hunyuan3d', approved: true, texture: { objPath: '', texturePath: 'C:\\generated\\uv.png', glbPath: 'C:\\generated\\uv.glb', generatedAt: new Date().toISOString(), uv: { resolution: 1024, paddingPixels: 5, meshCount: 1, inputVertexCount: 3, inputFaceCount: 1, outputVertexCount: 3, outputFaceCount: 1, preservedExisting: false, withinBounds: true, chartCount: 1, atlasUtilization: .5, elapsedMs: 2, peakWorkingSetBytes: 4096 } } };
+    expect(validateJobRequest('pbr-map-generation', input).type).toBe('pbr-map-generation');
+    const pbr = { glbPath: 'C:\\generated\\pbr.glb', metallicRoughnessPath: 'C:\\generated\\mr.png', normalPath: 'C:\\generated\\normal.png', resolution: 1024, paddingPixels: 5, meshCount: 1, faceCount: 1, coveredTexelCount: 30, elapsedMs: 12, peakWorkingSetBytes: 8192 };
+    expect(validateJobResult('pbr-map-generation', input, { pbr })).toMatchObject({ pbr });
+    expect(() => validateJobResult('pbr-map-generation', input, { pbr: { ...pbr, normalPath: '' } })).toThrow();
   });
 });

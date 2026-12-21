@@ -79,11 +79,19 @@ describe('M04 quality integration', () => {
     await expect(verifyQualitySourceUnchanged(root, snapshot, new AbortController().signal)).rejects.toThrow('SOURCE_CHANGED_DURING_ANALYSIS');
   });
 
-  it('rejects paths outside the generated root and hard-linked source files', async () => {
+  it('rejects paths outside the generated root and hard-linked source files', async (context) => {
     const root = tempDir(); const outside = path.join(path.dirname(root), `outside-${randomUUID()}.glb`); fs.writeFileSync(outside, fixture);
     await expect(captureQualitySource(root, outside, new AbortController().signal)).rejects.toThrow('QUALITY_ASSET_PATH_INVALID');
     const inside = path.join(root, 'model.glb'); fs.writeFileSync(inside, fixture);
-    const linked = path.join(root, 'linked.glb'); fs.linkSync(inside, linked);
+    const linked = path.join(root, 'linked.glb');
+    try { fs.linkSync(inside, linked); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (['EPERM', 'EACCES', 'ENOTSUP'].includes(String(code))) {
+        context.skip(`Hard links are unavailable in this Windows test environment (${code}).`);
+      }
+      throw error;
+    }
     await expect(captureQualitySource(root, linked, new AbortController().signal)).rejects.toThrow('QUALITY_SOURCE_HARDLINK');
     fs.rmSync(outside, { force: true });
   });

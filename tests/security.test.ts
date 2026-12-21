@@ -37,6 +37,8 @@ describe('Electron security boundaries', () => {
   it('rejects malformed project fields and out-of-range crop values', () => {
     expect(() => validateProject({ metadata: { name: 'x', createdAt: '', updatedAt: '' }, sources: [], generationMode: 'shell' })).toThrow();
     expect(() => validateProject({ metadata: { name: 'x', createdAt: '', updatedAt: '' }, sources: [], focus: { left: -1 } })).toThrow();
+    expect(() => validateProject({ metadata: { name: 'x', createdAt: '', updatedAt: '' }, sources: [], uvResolution: 4096 })).toThrow(/UV atlas çözünürlüğü/);
+    expect(() => validateProject({ metadata: { name: 'x', createdAt: '', updatedAt: '' }, sources: [], uvResolution: 1024 })).not.toThrow();
   });
 
   it('rejects oversized payloads', () => expect(() => assertPayloadSize({ data: 'x'.repeat(100) }, 32)).toThrow());

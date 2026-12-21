@@ -1,0 +1,5 @@
+# Runtime already supplies these exact versions through runtime/uv's controlled .pth.
+# This file is a compatibility lock; setup verifies versions and does not mutate the Hunyuan runtime.
+numpy==2.2.6
+Pillow==12.3.0
+scipy==1.15.3

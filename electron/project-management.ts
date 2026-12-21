@@ -6,6 +6,7 @@ import type { Generation, Project, ProjectArchiveAsset } from '../src/types';
 import { createProjectDocument, PROJECT_FORMAT_VERSION } from '../src/project-core';
 import { PROJECT_ARCHIVE_LIMITS, readProjectAssetFromArchiveBuffer, readProjectJsonFile, readProjectJsonFromArchiveBuffer, validateProjectArchiveBuffer } from './project-archive';
 import { assertRegularFile, assertSafeDestination, isRecord, readFileOnce, validateGlbBytes, validateProject } from './security';
+import { extractGlbTexture, type GlbTextureRole } from './glb-textures';
 
 const projectExtensions = new Set(['.my3d']);
 const RECENT_LIMIT = 10;
@@ -82,6 +83,10 @@ export function readProjectAssetFile(filePath: string, assetId: string): Buffer 
   const entry = entries.find((candidate) => candidate.name === reference.archivePath && !candidate.isDirectory);
   if (!entry) throw new Error('Proje model dosyası eksik.');
   return readProjectAssetFromArchiveBuffer(archive, assetId, reference.size, reference.sha256);
+}
+
+export function readProjectTextureFile(filePath: string, assetId: string, role: GlbTextureRole): { bytes: Buffer; width: number; height: number } {
+  return extractGlbTexture(readProjectAssetFile(filePath, assetId), role);
 }
 
 function writeAtomic(filePath: string, content: string): void {
